@@ -105,7 +105,6 @@ Removing a target makes its alerts resolve because the data stops, not because t
 `TargetSlow`, restart persistence of the SQLite history, kind and multi-region, Telegram delivery, the chaos test, and the Watchdog / dead man's switch (#42 was merged after this run).
 
 ## Georgi's notes
-##
 - Surprised me: I opened Grafana a minute after `docker compose up` and it already showed live data. Until now I had only seen the project through CI and PRs, so seeing it run on my own laptop was a different feeling.
 - Learned: I thought the docs page rejecting `window=10` was the API answering. With `curl -i` I saw the real server response (422). The browser check and the server check are two different things.
 - Like my NOC job: This is the loop I work in every day: dashboard, alert, recovery. This time I broke it myself and watched every step. Waiting about 4 minutes for the "resolved" message showed me how Alertmanager batches notifications better than any doc did.
