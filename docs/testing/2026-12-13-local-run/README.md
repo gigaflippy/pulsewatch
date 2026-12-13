@@ -106,8 +106,8 @@ Removing a target makes its alerts resolve because the data stops, not because t
 
 ## Georgi's notes
 ##
-- **Surprised me:** I opened Grafana a minute after `docker compose up` and it already showed live data. Until now I had only seen the project through CI and PRs, so seeing it run on my own laptop was a different feeling.
-- **Learned:** I thought the docs page rejecting `window=10` was the API answering. With `curl -i` I saw the real server response (422). The browser check and the server check are two different things.
-- **Like my NOC job:** This is the loop I work in every day: dashboard, alert, recovery. This time I broke it myself and watched every step. Waiting about 4 minutes for the "resolved" message showed me how Alertmanager batches notifications better than any doc did.
-- **As a user:** It works, but the raw JSON alert inbox and the Swagger page are not something a non-technical person could use. That's why the next step is hopfuelly Pulsewatch's own dashboard with a clear green/yellow/red status.
-- **Next time:** a slow target to trigger `TargetSlow`, restart the API to check the history survives, the Watchdog, and Telegram alerts to my phone.
+- Surprised me: I opened Grafana a minute after `docker compose up` and it already showed live data. Until now I had only seen the project through CI and PRs, so seeing it run on my own laptop was a different feeling.
+- Learned: I thought the docs page rejecting `window=10` was the API answering. With `curl -i` I saw the real server response (422). The browser check and the server check are two different things.
+- Like my NOC job: This is the loop I work in every day: dashboard, alert, recovery. This time I broke it myself and watched every step. Waiting about 4 minutes for the "resolved" message showed me how Alertmanager batches notifications better than any doc did.
+- As a user: It works, but the raw JSON alert inbox and the Swagger page are not something a non-technical person could use. That's why the next step is hopefully Pulsewatch's own dashboard with a clear green/yellow/red status.
+- Next time: a slow target to trigger `TargetSlow`, restart the API to check the history survives, the Watchdog, and Telegram alerts to my phone.
