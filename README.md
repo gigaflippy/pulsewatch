@@ -358,6 +358,7 @@ Pulsewatch is built by Georgi Georgiev with [Claude](https://claude.com/claude-c
 - **Georgi** chose the project, the stack and the constraints (zero cost, local infrastructure only), and made the design calls recorded in [DECISIONS.md](DECISIONS.md): what to build (D-001), Terraform over OpenTofu (D-002) and the alert-routing approach (D-003). He reviews and merges every pull request.
 - **Claude** wrote most of the code, manifests and CI from that direction. Most of it was done in scheduled overnight runs, each one delivered as a pull request with a description of what changed, why, and how to test it.
 - **Every change** passes the full CI suite before merge: lint, unit tests, rule tests, and real deployments to throwaway kind clusters.
+- **Manual test runs** by Georgi on his own machine, with photos, are in [docs/testing](docs/testing/). The first one, [13 December 2026](docs/testing/2026-12-13-local-run/README.md), breaks a target on purpose and follows it all the way to the resolved alert.
 
 The pull request history and DECISIONS.md show the work step by step.
 
