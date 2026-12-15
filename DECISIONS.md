@@ -140,3 +140,36 @@ Open questions from nightly runs. Answer under **Georgi's answer** (one line is 
 **Recommendation:** Option 1. Answer "1", "2" or "no".
 
 **Georgi's answer:** 1 (2026-11-03). Publish on version tags only. A versioned image is enough, I don't want a pile of latest builds.
+
+---
+
+## D-006 — How to build the product UI? (opened 2026-12-15)
+
+**Status:** open, waiting for Georgi. No UI work starts until this is answered.
+
+**Context.** The hardening list is done (item 7, the release pipeline, is in review). Your product direction (2026-12-13): Pulsewatch gets its own dashboard that non-technical people can use: a card per target with a green/yellow/red status and one plain sentence, details one click away, gentle animation, the logo and favicon, one palette everywhere (including `/docs`), and the alert inbox on :9095 as readable alert cards instead of JSON. Prometheus, Alertmanager and Grafana stay as they are.
+
+One fact shapes every option: **each region's agent only knows its own results** (its own SQLite). "Down everywhere" vs "down in one region" is only known to Prometheus, which scrapes all agents. So a page served by one agent can't tell green from yellow from red on its own; the colours have to come from Prometheus (the same queries the alerts use: up in every region = green; down in some regions or `TargetSlow` = yellow; down in every region = red).
+
+**Options.**
+
+1. **Dashboard page inside the existing agent app (FastAPI serves HTML/CSS/JS at `/`).**
+   - + Smallest change: one new route and static files, nothing new to deploy.
+   - − Each region would show only its own view, so no honest yellow. Fixing that means letting the agents query Prometheus, which reverses a NetworkPolicy rule (agents may not reach monitoring) and couples the probes to the monitoring stack.
+2. **A separate dashboard service, same Python package and image, plain HTML/CSS/JS with no build step (recommended).** A new entry point (`pulsewatch-dashboard`, like the alert sink) in the monitoring namespace and in compose. Its backend reads the Prometheus and Alertmanager HTTP APIs and the alert sink, and serves a single page (cards, details on click, alert cards). The font (Space Grotesk, SIL OFL, allowed to bundle) and logo are served from the image, so it works offline.
+   - + Correct colours for one or many regions, from the same rules as the alerts. Agents and NetworkPolicy stay as they are; the dashboard gets three new allowed flows (to Prometheus, Alertmanager, sink).
+   - + No new language or toolchain: same tests, coverage gate, lockfiles, image, scan and release.
+   - − Vanilla JS gets clumsy if the UI grows a lot (many pages, complex state). For cards + details + alerts it is plenty.
+3. **A separate frontend app (React or Svelte with Vite and TypeScript), served as static files by the service from option 2.**
+   - + Modern frontend stack on your portfolio; component tests; easier to grow into a big UI.
+   - − Node, npm lockfile, a second Dependabot ecosystem, a frontend build stage in the Dockerfile and more CI, for a few screens. Your roles are DevOps, so this is effort spent away from what you're showing.
+
+**What to build first (any option).** One PR per step, each with CI proof:
+1. The status page: one card per target, colour + one sentence ("Up in every region, 120 ms", "Down in us-sim since 14:02"), logo, favicon, title "Pulsewatch", light/dark palette from `docs/brand`.
+2. Details on click: per-region status, latency, uptime over the selected range, last error, links to Grafana and the raw API.
+3. The alert inbox as cards (in the dashboard, and `:9095` itself renders the same cards when a browser asks for HTML; JSON stays for scripts and CI).
+4. The `/docs` page in the same palette.
+
+**Recommendation:** Option 2, starting with step 1. Answer "2", or "1"/"3", and say if you'd change the order.
+
+**Georgi's answer:**

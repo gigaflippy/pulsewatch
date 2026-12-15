@@ -334,6 +334,17 @@ The `image-scan` CI job scans the built image with [Trivy](https://trivy.dev) (D
 
 Trivy itself is pinned by digest. Its 0.69.4 to 0.69.6 images were briefly replaced with malicious ones in March 2026 ([GHSA-69fq-xp46-6x23](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)), which is the kind of thing a digest pin protects against.
 
+### Releases
+
+A release is a git tag. Pushing `vX.Y.Z` runs the whole CI pipeline on the tagged commit, and only when every job passes does the `release` job publish (version tags only, never `latest`, D-005):
+
+- the image to `ghcr.io/gigaflippy/pulsewatch:vX.Y.Z`, with OCI labels linking it to this repository and the commit;
+- a GitHub release with the SBOM (`sbom.cdx.json`) and the Trivy report attached, the pull command pinned by digest, and GitHub's generated changelog.
+
+Before publishing it checks that the tag is exactly `v` + the version in `pyproject.toml` and `src/pulsewatch/__init__.py` (which must agree), that the tagged commit is on the default branch, and that the image has no fixable critical vulnerability. After pushing, it deletes its local copy, pulls the image back by digest and checks that it starts and reports the right version on `/healthz`. It is the only CI job with write access, and it uses the built-in `GITHUB_TOKEN`, no other secret.
+
+Every branch push and pull request runs the same steps as `release-dry-run`: the image goes to a throwaway registry on the runner instead of ghcr.io, and the release notes it would publish appear in the job summary. How to cut a release: [docs/GUIDE.md](docs/GUIDE.md#releasing-a-version).
+
 ### Network isolation
 
 Every Pulsewatch namespace starts from a **default-deny** NetworkPolicy (`deploy/k8s/components/default-deny`, included by every overlay), and each workload gets only the connections it needs:
@@ -349,7 +360,7 @@ Nothing else flows: an agent can't reach Prometheus, Grafana, Alertmanager or an
 
 kind's default CNI (kindnet) enforces NetworkPolicy, and CI proves it: the `kind` and `kind-multi-region` jobs run `make netpol-check` (`scripts/netpol_check.py`), which opens real connections from inside the pods. Forbidden paths must time out or be refused, the agent must still reach the internet, and a temporary allow rule must open one forbidden path and close it again when deleted, so "blocked" can't just mean "the network is broken". `tests/test_networkpolicy.py` checks the whole connection matrix statically as well.
 
-CI (GitHub Actions) runs lint, strict type checking (mypy), tests on Python 3.11 to 3.13 with a 100% coverage gate, a Docker build with a smoke test, an image vulnerability scan with an SBOM, and a full-stack job that runs `promtool check config`, brings up the compose stack, and checks that Prometheus is scraping Pulsewatch and Alertmanager, Grafana serves the provisioned dashboard and a healthy datasource, and an alert travels from a failing probe to the alert sink (see [Alert routing](#alert-routing)).
+CI (GitHub Actions) runs lint, strict type checking (mypy), tests on Python 3.11 to 3.13 with a 100% coverage gate, a Docker build with a smoke test, an image vulnerability scan with an SBOM, a release dry run (see [Releases](#releases)), and a full-stack job that runs `promtool check config`, brings up the compose stack, and checks that Prometheus is scraping Pulsewatch and Alertmanager, Grafana serves the provisioned dashboard and a healthy datasource, and an alert travels from a failing probe to the alert sink (see [Alert routing](#alert-routing)).
 
 ## How this was built
 
@@ -393,6 +404,6 @@ Nightly runs take these in order, one per night. A run skips ahead if an item is
 4. ~~**Persistent Prometheus:** Prometheus on a PersistentVolumeClaim instead of emptyDir. CI proves SLO data survives a pod restart.~~ ✅
 5. ~~**Type checking and coverage:** mypy and a test-coverage report in CI.~~ ✅
 6. ~~**Watching the watcher:** an always-firing Watchdog alert, and the alert sink reports when the heartbeat stops (Alertmanager or Prometheus down).~~ ✅
-7. **Release pipeline:** on a `v*` tag, CI builds the image and creates a GitHub release with the SBOM. On the same tag the image goes to `ghcr.io/gigaflippy/pulsewatch` (version tags only, D-005).
+7. ~~**Release pipeline:** on a `v*` tag, CI builds the image and creates a GitHub release with the SBOM. On the same tag the image goes to `ghcr.io/gigaflippy/pulsewatch` (version tags only, D-005).~~ ✅
 
 Later: k6 load test of the API, a Helm chart, TCP/DNS/TLS-expiry probes, logs with Loki. Major-version upgrades that Dependabot proposed, each in its own reviewed PR with CI proof: Prometheus v2 → v3 (#23; v3 changed config and UI defaults) and Grafana 11 → 13 (#24; two majors, dashboard and provisioning changes).

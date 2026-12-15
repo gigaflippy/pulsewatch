@@ -53,6 +53,7 @@ help:
 	@echo "make sync-images   copy the monitoring image refs from docker-compose.yml to k8s and CI (after a Dependabot bump)"
 	@echo "make scan          build the image, scan it with Trivy (same pinned version and policy as CI),"
 	@echo "                   write scan/sbom.cdx.json + scan/trivy.txt; fails on fixable criticals"
+	@echo "                   (releases: push a vX.Y.Z tag; CI builds, scans and publishes, see docs/GUIDE.md)"
 
 kind-up:
 	@kind get clusters | grep -qx '$(CLUSTER)' || kind create cluster --config deploy/k8s/kind-config.yaml --name $(CLUSTER)
@@ -223,8 +224,10 @@ sync-images:
 TRIVY_IMAGE = $(shell sed -n 's/^  TRIVY_IMAGE: //p' .github/workflows/ci.yml)
 TRIVY = docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
 	-v pulsewatch-trivy-cache:/root/.cache/trivy -v "$(CURDIR)/scan:/scan" $(TRIVY_IMAGE)
+# DOCKER_BUILD_FLAGS: extra `docker build` flags; the release jobs add OCI labels with it.
+DOCKER_BUILD_FLAGS ?=
 scan:
-	docker build -t $(IMAGE) .
+	docker build $(DOCKER_BUILD_FLAGS) -t $(IMAGE) .
 	mkdir -p scan
 	$(TRIVY) image --no-progress --skip-version-check --scanners vuln --format json --output /scan/trivy.json $(IMAGE)
 	$(TRIVY) image --skip-db-update --no-progress --skip-version-check --scanners vuln --format table --output /scan/trivy.txt $(IMAGE)
