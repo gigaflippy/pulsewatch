@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: ["**"]
+    # A vX.Y.Z tag runs the whole pipeline, then the release job publishes (D-005).
+    tags: ["v*"]
   pull_request:
 
 permissions:
@@ -735,3 +737,98 @@ jobs:
       - name: Destroy
         if: always()
         run: terraform destroy -input=false -auto-approve
+
+  release-dry-run:
+    # Release pipeline rehearsal on every branch push and PR: the same build, scan, SBOM,
+    # push and pull-back check as the real release job below, but the image goes to a
+    # throwaway registry on the runner and no GitHub release is created. Read-only token.
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: test
+    services:
+      registry:
+        image: registry:3
+        ports: ["5000:5000"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Release metadata
+        id: meta
+        run: python3 scripts/release_meta.py meta --ref "$GITHUB_REF" --repository "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT"
+      - name: Build, scan, SBOM (fails on fixable criticals)
+        run: |
+          make scan IMAGE=pulsewatch:release DOCKER_BUILD_FLAGS="\
+            --label org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY \
+            --label org.opencontainers.image.revision=$GITHUB_SHA \
+            --label org.opencontainers.image.version=${{ steps.meta.outputs.version }}"
+      - name: Push, pull back by digest, check the version
+        id: push
+        run: scripts/release_push.sh pulsewatch:release "localhost:5000/${GITHUB_REPOSITORY,,}:${{ steps.meta.outputs.tag }}" "${{ steps.meta.outputs.version }}"
+      - name: Release notes (what the real release would say)
+        run: |
+          python3 scripts/release_meta.py notes --tag "${{ steps.meta.outputs.tag }}" \
+            --image "${{ steps.meta.outputs.image }}" --digest "${{ steps.push.outputs.digest }}" \
+            --sha "$GITHUB_SHA" --sbom scan/sbom.cdx.json > notes.md
+          { echo "## Release dry run: ${{ steps.meta.outputs.tag }} (not published)"; echo; cat notes.md; } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    # Publishes on a vX.Y.Z tag only, after every other job passed on the tagged commit:
+    # pushes ghcr.io/<owner>/pulsewatch:<tag> and creates the GitHub release with the SBOM.
+    # The only job with write access; GITHUB_TOKEN, no other secret.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [lint, typecheck, test, pins, docker, image-scan, stack, k8s-manifests, kind,
+      kind-multi-region, chaos, argocd, terraform-lock, terraform]
+    permissions:
+      contents: write # the GitHub release
+      packages: write # ghcr.io
+    concurrency:
+      group: release-${{ github.ref }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Release metadata (tag must be v + the code's version)
+        id: meta
+        run: python3 scripts/release_meta.py meta --ref "$GITHUB_REF" --repository "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT"
+      - name: Tagged commit is on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git fetch --no-tags origin "$DEFAULT_BRANCH"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error title=Release blocked::$GITHUB_REF_NAME points at $GITHUB_SHA, which is not on $DEFAULT_BRANCH. Tag a merged commit."
+            exit 1
+          fi
+      - name: Build, scan, SBOM (fails on fixable criticals)
+        run: |
+          make scan IMAGE=pulsewatch:release DOCKER_BUILD_FLAGS="\
+            --label org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY \
+            --label org.opencontainers.image.revision=$GITHUB_SHA \
+            --label org.opencontainers.image.version=${{ steps.meta.outputs.version }}"
+      - name: Log in to ghcr.io
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Push, pull back by digest, check the version
+        id: push
+        run: scripts/release_push.sh pulsewatch:release "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}" "${{ steps.meta.outputs.version }}"
+      - name: GitHub release with the SBOM
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          python3 scripts/release_meta.py notes --tag "$TAG" \
+            --image "${{ steps.meta.outputs.image }}" --digest "${{ steps.push.outputs.digest }}" \
+            --sha "$GITHUB_SHA" --sbom scan/sbom.cdx.json > notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # A re-run: refresh the files, keep the release.
+            gh release upload "$TAG" scan/sbom.cdx.json scan/trivy.txt --clobber
+          else
+            gh release create "$TAG" scan/sbom.cdx.json scan/trivy.txt --verify-tag \
+              --title "Pulsewatch $TAG" --notes-file notes.md --generate-notes
+          fi
+          { echo "## Released $TAG"; echo; cat notes.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Log out of ghcr.io
+        if: always()
+        run: docker logout ghcr.io
