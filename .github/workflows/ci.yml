@@ -748,7 +748,7 @@ jobs:
     needs: test
     services:
       registry:
-        image: registry:3
+        image: registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2
         ports: ["5000:5000"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

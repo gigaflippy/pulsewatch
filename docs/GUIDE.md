@@ -197,10 +197,12 @@ infra/terraform/       creates the kind cluster, loads the image, applies an ove
 scripts/chaos_check.py checks used by the chaos experiments and the Prometheus restart check
 scripts/pin_images.py  finds images referenced by tag only, and pins them by digest; syncs image copies from docker-compose.yml
 scripts/trivy_gate.py  image-scan policy: fail on fixable critical vulnerabilities, report the rest
+scripts/release_meta.py release rules: tag must be v + the code's version; image name; release notes
+scripts/release_push.sh push the release image, pull it back by digest, check it runs the right version
 scripts/netpol_check.py proves on a live cluster that the NetworkPolicies are enforced
-tests/                 196 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy
+tests/                 231 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
 requirements*.txt      hash-locked dependencies: runtime, build backend, dev (make lock)
-.github/workflows/     CI (14 jobs, section 7)
+.github/workflows/     CI (15 jobs, plus `release` on version tags; section 7)
 .github/dependabot.yml weekly update PRs for every pin (pip, images, actions, Terraform)
 Makefile               every command you type: kind-up, argocd-up, chaos-*, alerts-*
 docker-compose.yml     the quickest way to run everything
@@ -220,6 +222,7 @@ When you change something, this table tells you where:
 | Add an API endpoint | `src/pulsewatch/api.py` and `tests/test_api.py` |
 | Add or upgrade a Python dependency | `pyproject.toml`, then `make lock` (needs `pip install pip-tools`) and commit the `requirements*.txt` it changes |
 | Change an image version | the tag in `docker-compose.yml` (the source of truth). Delete the old `@sha256:…`, run `make pin-images`, then `make sync-images` to copy the new ref into `deploy/k8s/monitoring/` and the `env:` block of `ci.yml` |
+| Change the version number | `version` in `pyproject.toml` **and** `__version__` in `src/pulsewatch/__init__.py` (the release job refuses a tag if they differ) |
 | Take a Dependabot image PR | Dependabot only bumps `docker-compose.yml`, so the `pins` job fails with an annotation on each stale copy. Check out its branch (`gh pr checkout <n>`), run `make sync-images`, commit, push. Then the full CI (stack, kind, chaos) tests the new version |
 
 ---
@@ -282,19 +285,20 @@ Take a screenshot of Grafana while the partition is active. It is the best pictu
 | Argo CD apps stay `OutOfSync` or `Missing` | Argo CD polls GitHub every 60 seconds, or the branch does not exist | Wait one minute, then `make argocd-status`. `ARGOCD_REVISION` must be a pushed branch or commit |
 | No Telegram message | Token or chat id is wrong, or you did not message the bot first | `make alerts-inbox` shows what Alertmanager sent. Alertmanager logs show the Telegram error (they contain the token, so do not paste them anywhere) |
 | `image-scan` fails in CI | A critical vulnerability with a fix is in the image. The job summary lists each CVE, its package and the version that fixes it | A Debian package: merge Dependabot's `python:3.13-slim` digest bump (or pin the newer digest yourself). A Python package: `make lock-upgrade`. Then `make scan` to confirm |
+| The `release` job fails with "tag … does not match" | The tag is not `v` + the version in the code | Delete the tag, set the version in both files, merge, tag again (section 7) |
 | A test fails after you edit a config | The tests check that files agree with each other | Read the assertion message. It names the two things that differ |
 
 ---
 
 ## 7. What CI proves on every change
 
-CI (`.github/workflows/ci.yml`) runs 14 jobs on every push. Most finish in 1 to 3 minutes. `chaos` takes about 20.
+CI (`.github/workflows/ci.yml`) runs 15 jobs on every push, and a 16th, `release`, on version tags. Most finish in 1 to 3 minutes. `chaos` takes about 20.
 
 | Job | What it proves |
 |---|---|
 | `lint` | Code style (ruff, at the locked version) |
 | `typecheck` | The code, scripts and tests pass mypy in strict mode (the service code is fully annotated and ships a `py.typed` marker) |
-| `test` | 196 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
+| `test` | 231 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
 | `pins` | Every image the repo pulls is pinned by digest (if not, the job prints the pinned refs to commit), and every copy of a `docker-compose.yml` image matches it (if not, an annotation on each stale line says to run `make sync-images`). The lockfiles install with `--require-hashes` and satisfy `pyproject.toml` (`pip check`) |
 | `docker` | The image builds and the container answers `/healthz` |
 | `image-scan` | Trivy scans the image (Debian packages and Python wheels). It fails on a **critical vulnerability that has a fix**, and reports everything else in the job summary. The SBOM (`sbom.cdx.json`, CycloneDX: every package in the image with its version) and the full report are saved as the `image-scan` build artifact. Run the same scan locally with `make scan` |
@@ -306,8 +310,26 @@ CI (`.github/workflows/ci.yml`) runs 14 jobs on every push. Most finish in 1 to 
 | `argocd` | Argo CD deploys the commit under test, all apps reach Synced/Healthy, and a deleted Deployment comes back by itself |
 | `terraform-lock` | The provider lockfile is complete for every platform |
 | `terraform` | `terraform apply` builds the whole platform, a second `plan` shows no changes, `destroy` cleans up |
+| `release-dry-run` | The release pipeline works, without publishing: the same build, scan and SBOM as a real release, a push to a throwaway registry on the runner, then the image is pulled back by digest and must start and report the code's version. The release notes it would publish are in the job summary. Skipped on tags |
+| `release` | Only on a `vX.Y.Z` tag, after every other job passed: publishes the image to ghcr.io and creates the GitHub release (below). Skipped everywhere else |
 
 Failing Kubernetes jobs print pod status, events and logs as **annotations** on the PR, so you can debug from the checks page.
+
+### Releasing a version
+
+A release is a git tag; nothing is published from a branch. To release the code as it is on the default branch:
+
+1. Pick the version and make the code say it: `version` in `pyproject.toml` and `__version__` in `src/pulsewatch/__init__.py`. For the first release the code already says `0.1.0`, so `v0.1.0` needs no change. Otherwise change both in a PR and merge it.
+2. Tag the merged commit and push the tag:
+   ```bash
+   git switch <default branch> && git pull
+   git tag -a v0.1.0 -m "Pulsewatch v0.1.0"
+   git push origin v0.1.0
+   ```
+3. Watch the CI run for the tag in the Actions tab. When every job is green, `release` publishes `ghcr.io/gigaflippy/pulsewatch:v0.1.0` and the GitHub release with `sbom.cdx.json` and `trivy.txt` attached.
+4. The first time only: open the package (your GitHub profile, Packages, `pulsewatch`) and check its visibility. Set it to public if you want anyone to `docker pull` it.
+
+The release job stops, before publishing anything, if the tag is not exactly `v` + the code's version (it says which version it expected), if the tagged commit is not on the default branch, or if any other job fails. To retry after a fix: delete the tag (`git push --delete origin v0.1.0`, `git tag -d v0.1.0`), merge the fix, tag again. Re-running a release that already published only refreshes its attached files. Versions are never overwritten with `latest`.
 
 ---
 
@@ -322,9 +344,9 @@ These are deliberate trade-offs for a local, zero-cost project. Each one says wh
 - **Images are scanned when they are built, not afterwards.** A CVE published next week is only caught by the next CI run (Dependabot's weekly PRs trigger one). Production would also rescan the images that are deployed, on a schedule, or let the registry do it. Critical vulnerabilities with no fix yet pass the gate on purpose; they show up in the job summary.
 - **NetworkPolicies are by address and port, not by name.** The agent may reach any public address on any port (a target can be anywhere), and Prometheus reaches the Kubernetes API by port on private ranges, because the API server's address differs per cluster. Policies can't say "only api.telegram.org"; production would add an egress proxy or a CNI with DNS-aware policies (Cilium, Calico Enterprise). Traffic from a pod to its own node is outside NetworkPolicy, so on single-node kind every pod can still open a connection to the API server and the kubelet. Only Prometheus has an API token, and it can only read pods.
 - **No authentication anywhere.** It is a local stack. Compose publishes every port on `127.0.0.1` only, and in Kubernetes you reach things through `kubectl port-forward`. Grafana's `admin/admin` is a local default.
-- **The image is side-loaded, not pulled.** `kind load` puts the image into the cluster directly, so no registry is needed. Argo CD therefore syncs manifests but not image versions.
+- **The image is side-loaded, not pulled.** `kind load` puts the image into the cluster directly, so no registry is needed. Argo CD therefore syncs manifests but not image versions. Released versions are on ghcr.io (section 7), but the manifests keep the local image so the stack runs with no registry and no network.
 - **Reproducible, not bit-for-bit identical.** Every input is pinned (Python packages with hashes, base and monitoring images by digest, actions by commit SHA, Terraform providers by lockfile), but `apt` packages inside the base image and file timestamps are not, so two builds of the same commit give the same software, not the same image digest. Argo CD's own install manifests are pinned by version, not digest. Dependabot bumps `docker-compose.yml` on its own, so its PR for a monitoring image stays red until `make sync-images` copies the new ref into `deploy/k8s/monitoring/` and `ci.yml` on the same branch. The other route, letting Dependabot's Kubernetes support bump the manifests too, would open a second PR per image, and nothing updates the CI env copy, so one source plus a sync command is simpler.
-- **The version number is still `0.1.0`.** The code has grown a lot since then. Tag a release (for example `v1.0.0`) when you are happy with it.
+- **Releases are by hand.** The version number is still `0.1.0`, and nothing bumps it or tags it for you: you decide when a version is ready (section 7, *Releasing a version*). Release images are signed by nothing but the registry's digest; production would also sign them (cosign) and attach build provenance.
 
 ---
 
