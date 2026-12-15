@@ -52,7 +52,7 @@ if [ "$got" != "$version" ]; then
   echo "::error title=Release check::${pinned} reports version ${got}, expected ${version}"
   exit 1
 fi
-echo "Pulled ${pinned} back from the registry; /healthz reports version ${got}."
+echo "::notice title=Release check::Pulled ${pinned} back from the registry; /healthz reports version ${got}."
 
 echo "digest=${digest}"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
