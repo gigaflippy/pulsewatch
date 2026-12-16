@@ -191,6 +191,18 @@ jobs:
             -e TELEGRAM_CHAT_ID=-100123 -e ALERTMANAGER_CHECK_ONLY=1 \
             -v "$PWD/deploy/alertmanager:/etc/alertmanager:ro" "$ALERTMANAGER_IMAGE" /etc/alertmanager/start.sh
       - run: docker compose up -d --build
+      - name: Compose probes the file PULSEWATCH_TARGETS names, and the log says so (#49)
+        run: |
+          want='loaded 2 target(s) from /config/targets.yaml: example, blackhole'
+          for i in $(seq 1 30); do
+            docker compose logs pulsewatch 2>&1 | grep -qF "$want" &&
+              curl -fs localhost:8000/targets | grep -q '"name":"blackhole"' && exit 0
+            sleep 2
+          done
+          echo "::error title=targets file::expected log line: $want"
+          docker compose logs pulsewatch 2>&1 | grep -i 'loaded\|error' | head -5 | \
+            while IFS= read -r l; do echo "::error title=pulsewatch log::$l"; done
+          exit 1
       - name: Prometheus scrapes Pulsewatch and Alertmanager
         run: |
           q() { curl -fsG localhost:9090/api/v1/query --data-urlencode "query=$1"; }

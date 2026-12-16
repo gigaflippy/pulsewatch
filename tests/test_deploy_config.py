@@ -161,3 +161,38 @@ def test_compose_mounts_exist():
 def test_metric_name_extraction():
     expr = 'sum by (target) (rate(pulsewatch_probes_total{result="down"}[5m])) or vector(0)'
     assert _metric_names_in(expr) == {"pulsewatch_probes_total"}
+
+
+ENV_EXAMPLE = ROOT / ".env.example"
+README = ROOT / "README.md"
+
+
+def _compose_targets_mount() -> re.Match[str]:
+    compose = yaml.safe_load(COMPOSE.read_text())
+    for vol in compose["services"]["pulsewatch"]["volumes"]:
+        m = re.fullmatch(r"\$\{(\w+):-(\./[^}]+)\}:/config/targets\.yaml(:ro)?", vol)
+        if m:
+            return m
+    raise AssertionError("pulsewatch service does not mount /config/targets.yaml from a variable")
+
+
+def test_compose_targets_default_exists():
+    # Without the variable, compose mounts the example file. It must exist, or Docker
+    # creates an empty directory in its place and the agent fails to start.
+    assert (ROOT / _compose_targets_mount().group(2)).is_file()
+
+
+def test_readme_quick_start_explains_how_compose_picks_targets():
+    # Issue #49: the quick start said "cp ... targets.yaml" but compose kept probing the
+    # example. The README must name the variable compose actually reads.
+    var = _compose_targets_mount().group(1)
+    quick_start = README.read_text().split("## Quick start", 1)[1].split("\n## ", 1)[0]
+    assert f"{var}=./targets.yaml" in quick_start
+
+
+def test_env_example_leaves_targets_on_the_example_file():
+    # `cp .env.example .env` on a fresh clone must still start: an empty value makes
+    # ${VAR:-default} fall back to the example file, which always exists.
+    var = _compose_targets_mount().group(1)
+    lines = [ln.strip() for ln in ENV_EXAMPLE.read_text().splitlines()]
+    assert f"{var}=" in lines
