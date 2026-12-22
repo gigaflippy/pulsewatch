@@ -200,7 +200,7 @@ scripts/trivy_gate.py  image-scan policy: fail on fixable critical vulnerabiliti
 scripts/release_meta.py release rules: tag must be v + the code's version; image name; release notes
 scripts/release_push.sh push the release image, pull it back by digest, check it runs the right version
 scripts/netpol_check.py proves on a live cluster that the NetworkPolicies are enforced
-tests/                 231 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
+tests/                 235 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
 requirements*.txt      hash-locked dependencies: runtime, build backend, dev (make lock)
 .github/workflows/     CI (15 jobs, plus `release` on version tags; section 7)
 .github/dependabot.yml weekly update PRs for every pin (pip, images, actions, Terraform)
@@ -214,7 +214,7 @@ When you change something, this table tells you where:
 
 | You want to... | Edit |
 |---|---|
-| Watch a new website | `targets.yaml` (compose) or `deploy/k8s/base/targets.yaml` (Kubernetes) |
+| Watch a new website | `targets.yaml` (compose: copy it from `targets.example.yaml` and set `PULSEWATCH_TARGETS=./targets.yaml` in `.env`, or compose keeps probing the example) or `deploy/k8s/base/targets.yaml` (Kubernetes) |
 | Change when an alert fires | `deploy/prometheus/rules.yml`, then add a case to `rules.test.yml` |
 | Change who gets notified | `deploy/alertmanager/alertmanager.yml` **and** `alertmanager-telegram.yml` (a test fails if they differ) |
 | Add a region | copy `deploy/k8s/overlays/multi-region/region-us/`, rename it, list it in the parent `kustomization.yaml` (the copy keeps the default-deny component) |
@@ -277,6 +277,7 @@ Take a screenshot of Grafana while the partition is active. It is the best pictu
 
 | Symptom | Likely cause | What to do |
 |---|---|---|
+| A target you added to `targets.yaml` never shows up (compose) | Compose probes `targets.example.yaml` unless `PULSEWATCH_TARGETS` is set | Put `PULSEWATCH_TARGETS=./targets.yaml` in `.env` (see `.env.example`), then `docker compose up -d`. `docker compose logs pulsewatch \| grep loaded` lists the targets the agent loaded |
 | `docker compose up` fails with "port is already allocated" | Something else uses 8000, 9090, 9093, 9095 or 3000 | Stop the other program, or change the left port number in `docker-compose.yml` |
 | Pods stay in `ErrImagePull` / `ImagePullBackOff` | The `pulsewatch:dev` image is not inside the kind cluster | Run `make kind-up` again (it builds and loads the image), or `kind load docker-image pulsewatch:dev --name pulsewatch` |
 | `kind load` fails with a containerd error | Your `kind` CLI does not match the node image | Use kind v0.31.x (table above) |
@@ -298,11 +299,11 @@ CI (`.github/workflows/ci.yml`) runs 15 jobs on every push, and a 16th, `release
 |---|---|
 | `lint` | Code style (ruff, at the locked version) |
 | `typecheck` | The code, scripts and tests pass mypy in strict mode (the service code is fully annotated and ships a `py.typed` marker) |
-| `test` | 231 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
+| `test` | 235 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
 | `pins` | Every image the repo pulls is pinned by digest (if not, the job prints the pinned refs to commit), and every copy of a `docker-compose.yml` image matches it (if not, an annotation on each stale line says to run `make sync-images`). The lockfiles install with `--require-hashes` and satisfy `pyproject.toml` (`pip check`) |
 | `docker` | The image builds and the container answers `/healthz` |
 | `image-scan` | Trivy scans the image (Debian packages and Python wheels). It fails on a **critical vulnerability that has a fix**, and reports everything else in the job summary. The SBOM (`sbom.cdx.json`, CycloneDX: every package in the image with its version) and the full report are saved as the `image-scan` build artifact. Run the same scan locally with `make scan` |
-| `stack` | The full compose stack runs. Alert rules pass their unit tests (`promtool test rules`). Routing goes to the right receiver (`amtool`). A target that is always down produces `TargetDown`, and it arrives in the `page` inbox. The `Watchdog` heartbeat reaches the sink |
+| `stack` | The full compose stack runs, probing the targets file that `PULSEWATCH_TARGETS` names (its log line lists them). Alert rules pass their unit tests (`promtool test rules`). Routing goes to the right receiver (`amtool`). A target that is always down produces `TargetDown`, and it arrives in the `page` inbox. The `Watchdog` heartbeat reaches the sink |
 | `k8s-manifests` | Every overlay renders and is valid Kubernetes (kubeconform, strict) |
 | `kind` | One region on a real kind cluster: API, scrape, dashboard, results survive a pod restart, the SLO history survives a Prometheus restart (once a newly started Prometheus answers, the same samples are there for the same moment as before), alert routing, Telegram on/off with a fake token, and the dead man's switch: with Alertmanager stopped, then Prometheus, the sink reports `HeartbeatMissing`, and the heartbeat returns when each comes back. `make netpol-check`: forbidden connections are blocked from inside the pods, and a temporary allow rule opens one and closes it again (proof that the CNI enforces NetworkPolicy) |
 | `kind-multi-region` | Two regions: Prometheus discovers both and sees two distinct `region` labels across namespaces. `make netpol-check`: the agents can't reach each other or the monitoring stack |

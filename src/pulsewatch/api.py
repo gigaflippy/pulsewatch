@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -19,6 +20,8 @@ from pulsewatch.probe import ProbeResult
 from pulsewatch.scheduler import Scheduler
 from pulsewatch.storage import Storage
 
+log = logging.getLogger(__name__)
+
 
 def _result_dict(r: ProbeResult) -> dict[str, Any]:
     d = asdict(r)
@@ -34,6 +37,14 @@ def create_app(
     settings = settings or Settings()
     if targets is None:
         targets = load_targets(settings.targets_file)
+        # Say which file and which targets, so a wrong mount (e.g. the example file
+        # instead of your own) shows up in the first lines of the log.
+        log.info(
+            "loaded %d target(s) from %s: %s",
+            len(targets),
+            settings.targets_file,
+            ", ".join(t.name for t in targets),
+        )
     by_name = {t.name: t for t in targets}
     storage = Storage(settings.db_path)
     metrics = Metrics()

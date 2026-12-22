@@ -26,3 +26,20 @@ def test_run_builds_app_from_env_and_hands_off_to_uvicorn(tmp_path, monkeypatch)
     # create_app() opens its Storage directly; only the lifespan closes it, and the
     # lifespan never runs since uvicorn.run is faked here instead of actually serving.
     captured["app"].state.storage.close()
+
+
+def test_startup_logs_which_targets_were_loaded(tmp_path, caplog):
+    # Issue #49: a compose stack that silently probed the example file. The first log
+    # lines now name the file and every target, so a wrong mount is visible.
+    from pulsewatch.api import create_app
+    from pulsewatch.config import Settings
+
+    targets_file = tmp_path / "targets.yaml"
+    targets_file.write_text(
+        "targets:\n  - name: alpha\n    url: https://a.test\n  - name: beta\n    url: https://b.test\n"
+    )
+    settings = Settings(targets_file=targets_file, db_path=tmp_path / "l.db")
+    with caplog.at_level("INFO", logger="pulsewatch.api"):
+        app = create_app(settings)
+    app.state.storage.close()
+    assert f"loaded 2 target(s) from {targets_file}: alpha, beta" in caplog.messages

@@ -18,9 +18,19 @@ Distributed uptime and latency monitor. Probes HTTP endpoints on a schedule, sto
 ## Quick start
 
 ```bash
+docker compose up --build              # probes the targets in targets.example.yaml
+```
+
+To probe your own targets, copy the example and tell compose to use the copy. Compose reads `.env` by itself, so this is a one-time step:
+
+```bash
 cp targets.example.yaml targets.yaml   # edit to taste
+cp .env.example .env                   # if you don't have a .env yet
+# in .env: PULSEWATCH_TARGETS=./targets.yaml
 docker compose up --build
 ```
+
+`docker compose logs pulsewatch | grep loaded` shows which targets the agent loaded. The agent reads the file at startup, so after editing `targets.yaml` recreate it: `docker compose up -d --force-recreate pulsewatch` (a plain `restart` can keep the old file, because many editors save by replacing it).
 
 - API: http://localhost:8000/docs
 - Metrics: http://localhost:8000/metrics

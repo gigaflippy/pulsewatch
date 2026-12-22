@@ -6,7 +6,10 @@ services:
     environment:
       PULSEWATCH_REGION: ${PULSEWATCH_REGION:-local}
     volumes:
-      # Uses targets.yaml if you set PULSEWATCH_TARGETS=./targets.yaml, otherwise the example.
+      # Probes targets.example.yaml unless PULSEWATCH_TARGETS names another file. To use your
+      # own: cp targets.example.yaml targets.yaml, then set PULSEWATCH_TARGETS=./targets.yaml
+      # in .env (see .env.example). Compose reads .env by itself. The log's first lines say
+      # which targets were loaded: docker compose logs pulsewatch | grep loaded
       - ${PULSEWATCH_TARGETS:-./targets.example.yaml}:/config/targets.yaml:ro
       - pulsewatch-data:/data
     ports:
