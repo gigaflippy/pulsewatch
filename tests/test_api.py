@@ -73,3 +73,76 @@ def test_create_app_loads_targets_file_and_starts_scheduler(tmp_path, mock_clien
     app = create_app(settings, client=mock_client)  # scheduler_enabled defaults to true
     with TestClient(app) as c:
         assert [t["name"] for t in c.get("/targets").json()] == ["good"]
+
+
+def test_response_json_shape_unchanged(client):
+    """The response models only document the API: field names and formats stay as before."""
+    result = client.post("/targets/good/check").json()
+    assert set(result) == {
+        "target",
+        "region",
+        "timestamp",
+        "up",
+        "status_code",
+        "latency_ms",
+        "error",
+    }
+    # Same "+00:00" offset form as the old dict-based responses, not pydantic's "Z".
+    assert result["timestamp"].endswith("+00:00")
+    assert client.get("/targets/good/results").json()[0] == result
+
+    status = {s["target"]: s for s in client.get("/status").json()}
+    assert set(status["good"]) == {
+        "target",
+        "window_seconds",
+        "checks",
+        "uptime_percent",
+        "latency_p50_ms",
+        "latency_p95_ms",
+        "last",
+    }
+    assert status["good"]["last"] == result
+    assert status["slow"]["last"] is None
+
+    target = client.get("/targets").json()[0]
+    assert target["url"] == "https://good.test/" and target["expected_status"] == [200]
+    assert set(client.get("/healthz").json()) == {"status", "region", "version"}
+
+
+def test_unknown_target_404_body(client):
+    resp = client.post("/targets/banana/check")
+    assert resp.status_code == 404
+    assert resp.json() == {"detail": "unknown target 'banana'"}
+
+
+def _ref(schema):
+    return schema["$ref"].rsplit("/", 1)[-1]
+
+
+def test_openapi_documents_response_schemas(client):
+    """Issue #50: /docs showed {"additionalProp1": {}} and no 404."""
+    spec = client.get("/openapi.json").json()
+    paths, schemas = spec["paths"], spec["components"]["schemas"]
+
+    def ok_schema(path, method="get"):
+        return paths[path][method]["responses"]["200"]["content"]["application/json"]["schema"]
+
+    assert _ref(ok_schema("/healthz")) == "Health"
+    assert _ref(ok_schema("/targets")["items"]) == "Target"
+    assert _ref(ok_schema("/status")["items"]) == "TargetStatus"
+    assert _ref(ok_schema("/targets/{name}/results")["items"]) == "ProbeResultOut"
+    assert _ref(ok_schema("/targets/{name}/check", "post")) == "ProbeResultOut"
+
+    for path, method in (("/targets/{name}/results", "get"), ("/targets/{name}/check", "post")):
+        not_found = paths[path][method]["responses"]["404"]
+        assert _ref(not_found["content"]["application/json"]["schema"]) == "ErrorDetail"
+
+    result = schemas["ProbeResultOut"]["properties"]
+    assert result["timestamp"]["format"] == "date-time"
+    assert {"up", "status_code", "latency_ms", "error"} <= set(result)
+    assert "last" in schemas["TargetStatus"]["properties"]
+    assert "url" in schemas["Target"]["properties"]
+    # No endpoint is left as a free-form object any more.
+    assert "additionalProperties" not in str(
+        [ok_schema(p, m) for p, m in (("/healthz", "get"), ("/status", "get"))]
+    )

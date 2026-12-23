@@ -178,7 +178,7 @@ src/pulsewatch/        the Python service
   scheduler.py           one loop per target, hourly pruning
   storage.py             SQLite: results, uptime %, percentiles
   metrics.py             Prometheus series
-  api.py                 FastAPI app: /healthz /targets /status /results /check /metrics
+  api.py                 FastAPI app: /healthz /targets /status /results /check /metrics, with response models so /docs shows every field
   alertsink.py           the local alert inbox (standard library only)
   main.py                `pulsewatch` command
 
@@ -200,7 +200,7 @@ scripts/trivy_gate.py  image-scan policy: fail on fixable critical vulnerabiliti
 scripts/release_meta.py release rules: tag must be v + the code's version; image name; release notes
 scripts/release_push.sh push the release image, pull it back by digest, check it runs the right version
 scripts/netpol_check.py proves on a live cluster that the NetworkPolicies are enforced
-tests/                 235 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
+tests/                 240 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
 requirements*.txt      hash-locked dependencies: runtime, build backend, dev (make lock)
 .github/workflows/     CI (15 jobs, plus `release` on version tags; section 7)
 .github/dependabot.yml weekly update PRs for every pin (pip, images, actions, Terraform)
@@ -219,7 +219,7 @@ When you change something, this table tells you where:
 | Change who gets notified | `deploy/alertmanager/alertmanager.yml` **and** `alertmanager-telegram.yml` (a test fails if they differ) |
 | Add a region | copy `deploy/k8s/overlays/multi-region/region-us/`, rename it, list it in the parent `kustomization.yaml` (the copy keeps the default-deny component) |
 | Let a workload make a new connection | `deploy/k8s/base/networkpolicy.yaml` (agent) or `deploy/k8s/monitoring/networkpolicy.yaml`, plus the expected flows in `tests/test_networkpolicy.py`. Everything not allowed there is blocked |
-| Add an API endpoint | `src/pulsewatch/api.py` and `tests/test_api.py` |
+| Add an API endpoint | `src/pulsewatch/api.py` (give it a response model, so `/docs` shows real fields) and `tests/test_api.py` |
 | Add or upgrade a Python dependency | `pyproject.toml`, then `make lock` (needs `pip install pip-tools`) and commit the `requirements*.txt` it changes |
 | Change an image version | the tag in `docker-compose.yml` (the source of truth). Delete the old `@sha256:…`, run `make pin-images`, then `make sync-images` to copy the new ref into `deploy/k8s/monitoring/` and the `env:` block of `ci.yml` |
 | Change the version number | `version` in `pyproject.toml` **and** `__version__` in `src/pulsewatch/__init__.py` (the release job refuses a tag if they differ) |
@@ -252,7 +252,7 @@ After any of them, these addresses work (Kubernetes needs `make k8s-forward` run
 
 | What | Address |
 |---|---|
-| API docs | http://localhost:8000/docs |
+| API docs (every endpoint's fields and types, the 404 for an unknown target, and a "Try it out" button) | http://localhost:8000/docs |
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3000 |
 | Alertmanager | http://localhost:9093 |
@@ -299,7 +299,7 @@ CI (`.github/workflows/ci.yml`) runs 15 jobs on every push, and a 16th, `release
 |---|---|
 | `lint` | Code style (ruff, at the locked version) |
 | `typecheck` | The code, scripts and tests pass mypy in strict mode (the service code is fully annotated and ships a `py.typed` marker) |
-| `test` | 235 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
+| `test` | 240 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
 | `pins` | Every image the repo pulls is pinned by digest (if not, the job prints the pinned refs to commit), and every copy of a `docker-compose.yml` image matches it (if not, an annotation on each stale line says to run `make sync-images`). The lockfiles install with `--require-hashes` and satisfy `pyproject.toml` (`pip check`) |
 | `docker` | The image builds and the container answers `/healthz` |
 | `image-scan` | Trivy scans the image (Debian packages and Python wheels). It fails on a **critical vulnerability that has a fix**, and reports everything else in the job summary. The SBOM (`sbom.cdx.json`, CycloneDX: every package in the image with its version) and the full report are saved as the `image-scan` build artifact. Run the same scan locally with `make scan` |

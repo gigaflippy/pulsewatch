@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import asdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from pydantic import BaseModel, Field, field_serializer
 
 from pulsewatch import __version__
 from pulsewatch.config import Settings, Target, load_targets
@@ -23,10 +23,84 @@ from pulsewatch.storage import Storage
 log = logging.getLogger(__name__)
 
 
-def _result_dict(r: ProbeResult) -> dict[str, Any]:
-    d = asdict(r)
-    d["timestamp"] = r.timestamp.isoformat()
-    return d
+# Response models. They only describe what the endpoints already returned as plain dicts,
+# so the JSON is unchanged; /docs now shows real field names and types (issue #50).
+
+
+class Health(BaseModel):
+    status: str = Field(description='Always "ok" when the agent answers.', examples=["ok"])
+    region: str = Field(description="Region this agent probes from.", examples=["eu-sim"])
+    version: str = Field(description="Pulsewatch version.", examples=[__version__])
+
+
+class ProbeResultOut(BaseModel):
+    """One probe of one target from one region."""
+
+    target: str = Field(description="Target name from targets.yaml.", examples=["example"])
+    region: str = Field(description="Region the probe ran from.", examples=["eu-sim"])
+    timestamp: datetime = Field(
+        description="When the probe started (UTC, ISO 8601).",
+        # The serializer below returns a str, which would hide the format in the docs.
+        json_schema_extra={"format": "date-time"},
+        examples=["2026-12-13T14:02:00.123456+00:00"],
+    )
+    up: bool = Field(description="True if the response status was one of expected_status.")
+    status_code: int | None = Field(
+        description="HTTP status code; null if no response arrived.", examples=[200]
+    )
+    latency_ms: float | None = Field(
+        description="Time to the full response in milliseconds; null if no response arrived.",
+        examples=[123.4],
+    )
+    error: str | None = Field(
+        description="Why the probe counts as down; null when up.",
+        examples=[None, "timeout", "unexpected status 503"],
+    )
+
+    @field_serializer("timestamp")
+    def _iso(self, v: datetime) -> str:
+        # Keep the "+00:00" form the API has always returned (pydantic would write "Z").
+        return v.isoformat()
+
+    @classmethod
+    def of(cls, r: ProbeResult) -> ProbeResultOut:
+        return cls(
+            target=r.target,
+            region=r.region,
+            timestamp=r.timestamp,
+            up=r.up,
+            status_code=r.status_code,
+            latency_ms=r.latency_ms,
+            error=r.error,
+        )
+
+
+class TargetStatus(BaseModel):
+    """Uptime and latency of one target over the requested window, from this region."""
+
+    target: str = Field(examples=["example"])
+    window_seconds: int = Field(description="Length of the window.", examples=[3600])
+    checks: int = Field(description="Probes run in the window.", examples=[120])
+    uptime_percent: float | None = Field(
+        description="Share of probes that were up; null if there were no probes.",
+        examples=[99.167],
+    )
+    latency_p50_ms: float | None = Field(
+        description="Median latency of probes that got a response.", examples=[110.2]
+    )
+    latency_p95_ms: float | None = Field(
+        description="95th percentile latency of probes that got a response.", examples=[180.9]
+    )
+    last: ProbeResultOut | None = Field(description="Most recent probe, at any time.")
+
+
+class ErrorDetail(BaseModel):
+    detail: str = Field(examples=["unknown target 'banana'"])
+
+
+_NOT_FOUND: dict[int | str, dict[str, Any]] = {
+    404: {"model": ErrorDetail, "description": "No target with this name in targets.yaml."}
+}
 
 
 def create_app(
@@ -79,33 +153,51 @@ def create_app(
         return by_name[name]
 
     @app.get("/healthz")
-    def healthz() -> dict[str, str]:
-        return {"status": "ok", "region": settings.region, "version": __version__}
+    def healthz() -> Health:
+        """Liveness check: the agent is running."""
+        return Health(status="ok", region=settings.region, version=__version__)
 
     @app.get("/targets")
-    def list_targets() -> list[dict[str, Any]]:
-        return [t.model_dump(mode="json") for t in targets]
+    def list_targets() -> list[Target]:
+        """The targets this agent probes, as loaded from targets.yaml."""
+        return targets
 
     @app.get("/status")
-    def status(window: int = Query(3600, ge=60, le=7 * 24 * 3600)) -> list[dict[str, Any]]:
+    def status(
+        window: int = Query(
+            3600, ge=60, le=7 * 24 * 3600, description="Window length in seconds (1 min to 7 days)."
+        ),
+    ) -> list[TargetStatus]:
+        """Uptime and p50/p95 latency of every target over the window, from this region only."""
         out = []
         for t in targets:
             s = storage.stats(t.name, timedelta(seconds=window))
-            d = asdict(s)
-            d["last"] = _result_dict(s.last) if s.last else None
-            out.append(d)
+            out.append(
+                TargetStatus(
+                    target=s.target,
+                    window_seconds=s.window_seconds,
+                    checks=s.checks,
+                    uptime_percent=s.uptime_percent,
+                    latency_p50_ms=s.latency_p50_ms,
+                    latency_p95_ms=s.latency_p95_ms,
+                    last=ProbeResultOut.of(s.last) if s.last else None,
+                )
+            )
         return out
 
-    @app.get("/targets/{name}/results")
-    def results(name: str, limit: int = Query(50, ge=1, le=1000)) -> list[dict[str, Any]]:
+    @app.get("/targets/{name}/results", responses=_NOT_FOUND)
+    def results(
+        name: str, limit: int = Query(50, ge=1, le=1000, description="Most results to return.")
+    ) -> list[ProbeResultOut]:
+        """Recent probe results for one target, newest first."""
         _get_target(name)
-        return [_result_dict(r) for r in storage.recent(name, limit)]
+        return [ProbeResultOut.of(r) for r in storage.recent(name, limit)]
 
-    @app.post("/targets/{name}/check")
-    async def check_now(name: str) -> dict[str, Any]:
+    @app.post("/targets/{name}/check", responses=_NOT_FOUND)
+    async def check_now(name: str) -> ProbeResultOut:
         """Run one probe immediately (useful for testing a target)."""
         target = _get_target(name)
-        return _result_dict(await scheduler.run_once(target))
+        return ProbeResultOut.of(await scheduler.run_once(target))
 
     @app.get("/metrics")
     def prometheus_metrics() -> Response:
