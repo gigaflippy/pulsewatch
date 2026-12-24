@@ -53,8 +53,11 @@ class ProbeResultOut(BaseModel):
         examples=[123.4],
     )
     error: str | None = Field(
-        description="Why the probe counts as down; null when up.",
-        examples=[None, "timeout", "unexpected status 503"],
+        description=(
+            "Why the probe counts as down; null when up. A connection or protocol "
+            'failure reads "ErrorClass: reason", at most 200 characters.'
+        ),
+        examples=[None, "timeout", "unexpected status 503", "ConnectError: Connection refused"],
     )
 
     @field_serializer("timestamp")

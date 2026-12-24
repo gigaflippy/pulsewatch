@@ -99,7 +99,7 @@ sequenceDiagram
 ```
 
 1. **Schedule.** `scheduler.py` starts one loop per target. Each loop waits a short random time first, so targets do not all fire at the same moment. Then it probes every `interval_seconds`.
-2. **Probe.** `probe.py` sends the request with a timeout. It never raises an exception. A timeout or connection error becomes a result with `up=false` and an `error` string, so one broken target cannot stop the loop.
+2. **Probe.** `probe.py` sends the request with a timeout. It never raises an exception. A timeout or connection error becomes a result with `up=false` and an `error` string, so one broken target cannot stop the loop. The string says what went wrong: `timeout`, `unexpected status 503`, or for a connection or protocol failure the httpx error class plus the underlying reason, e.g. `ConnectError: Name or service not known` (DNS), `ConnectError: Connection refused` or `ConnectError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: …` (TLS), capped at 200 characters.
 3. **Store.** `storage.py` writes the result to SQLite. The `/status` API endpoint reads from here and calculates uptime % and p50/p95 latency. Old rows are deleted every hour (default retention: 72 hours).
 4. **Expose.** `metrics.py` updates three series after each probe: `pulsewatch_up` (1 or 0), a latency histogram, and a counter of probes by result. A fourth, `pulsewatch_slo_objective`, is set once at startup from `targets.yaml`. Every series has `target` and `region` labels.
 5. **Collect.** Prometheus scrapes `/metrics` every 15 seconds. In Kubernetes it finds the agents by itself through the Kubernetes API (service discovery), so a new region needs no config change.
@@ -200,7 +200,7 @@ scripts/trivy_gate.py  image-scan policy: fail on fixable critical vulnerabiliti
 scripts/release_meta.py release rules: tag must be v + the code's version; image name; release notes
 scripts/release_push.sh push the release image, pull it back by digest, check it runs the right version
 scripts/netpol_check.py proves on a live cluster that the NetworkPolicies are enforced
-tests/                 240 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
+tests/                 251 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
 requirements*.txt      hash-locked dependencies: runtime, build backend, dev (make lock)
 .github/workflows/     CI (15 jobs, plus `release` on version tags; section 7)
 .github/dependabot.yml weekly update PRs for every pin (pip, images, actions, Terraform)
@@ -299,7 +299,7 @@ CI (`.github/workflows/ci.yml`) runs 15 jobs on every push, and a 16th, `release
 |---|---|
 | `lint` | Code style (ruff, at the locked version) |
 | `typecheck` | The code, scripts and tests pass mypy in strict mode (the service code is fully annotated and ships a `py.typed` marker) |
-| `test` | 240 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
+| `test` | 251 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
 | `pins` | Every image the repo pulls is pinned by digest (if not, the job prints the pinned refs to commit), and every copy of a `docker-compose.yml` image matches it (if not, an annotation on each stale line says to run `make sync-images`). The lockfiles install with `--require-hashes` and satisfy `pyproject.toml` (`pip check`) |
 | `docker` | The image builds and the container answers `/healthz` |
 | `image-scan` | Trivy scans the image (Debian packages and Python wheels). It fails on a **critical vulnerability that has a fix**, and reports everything else in the job summary. The SBOM (`sbom.cdx.json`, CycloneDX: every package in the image with its version) and the full report are saved as the `image-scan` build artifact. Run the same scan locally with `make scan` |
