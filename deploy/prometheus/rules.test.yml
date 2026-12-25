@@ -61,6 +61,37 @@ tests:
         alertname: TargetDown
         exp_alerts: []
 
+  # The Grafana "Average uptime (time range)" stat (panel 3). The expr is the panel's query with
+  # $region/$target = .* and $__range = 30m; tests/test_deploy_config.py keeps the two in step.
+  - name: average uptime panel ignores targets no longer monitored (issue 52)
+    interval: 1m
+    input_series:
+      # api: up the whole time from both regions
+      - series: 'pulsewatch_up{target="api", region="eu"}'
+        values: '_ 1x59'
+      - series: 'pulsewatch_up{target="api", region="us"}'
+        values: '_ 1x59'
+      # web: down for 15 of the last 30 minutes in eu, still monitored, so it still counts
+      - series: 'pulsewatch_up{target="web", region="eu"}'
+        values: '_ 1x4 0x14 1x40'
+      # ...and the us agent stopped at minute 20 (5 up, 15 down), but web is still
+      # monitored from eu, so us's history for web keeps counting too
+      - series: 'pulsewatch_up{target="web", region="us"}'
+        values: '_ 1x4 0x14 stale'
+      # gone: always down, then removed from targets.yaml at minute 21 (every agent restarts
+      # without it, so its series goes stale). Before the fix this pulled the stat to 46%.
+      - series: 'pulsewatch_up{target="gone", region="eu"}'
+        values: '_ 0x19 stale'
+      - series: 'pulsewatch_up{target="gone", region="us"}'
+        values: '_ 0x19 stale'
+    promql_expr_test:
+      # (1 + 1 + 15/30 + 5/20) / 4: gone is left out, web's bad half hour is not
+      - expr: 'avg(avg_over_time(pulsewatch_up{region=~".*", target=~".*"}[30m]) and on (target) pulsewatch_up{region=~".*", target=~".*"})'
+        eval_time: 30m
+        exp_samples:
+          - labels: '{}'
+            value: 0.6875
+
   - name: uptime recording rule
     interval: 15s
     input_series:
