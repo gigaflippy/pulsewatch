@@ -21,6 +21,7 @@ DEPLOY = ROOT / "deploy"
 DASHBOARD = DEPLOY / "grafana" / "dashboards" / "pulsewatch.json"
 DATASOURCES = DEPLOY / "grafana" / "provisioning" / "datasources" / "prometheus.yml"
 RULES = DEPLOY / "prometheus" / "rules.yml"
+RULES_TEST = DEPLOY / "prometheus" / "rules.test.yml"
 COMPOSE = ROOT / "docker-compose.yml"
 
 # PromQL words that look like metric names but aren't.
@@ -131,6 +132,31 @@ def test_dashboard_variables_are_defined(dashboard):
     for expr in _queries(dashboard):
         used = set(re.findall(r"\$(\w+)", expr))
         assert used <= defined | builtin, expr
+
+
+def _panel(dashboard: dict, panel_id: int) -> dict:
+    return next(p for p in dashboard["panels"] if p["id"] == panel_id)
+
+
+def test_average_uptime_panel_says_it_is_history(dashboard):
+    # Issue 52: "Uptime (selected range)" at 75% red, with every target up, read like a live outage.
+    panel = _panel(dashboard, 3)
+    assert panel["title"] == "Average uptime (time range)"
+    assert "not current state" in panel["description"]
+
+
+def test_average_uptime_panel_query_is_unit_tested(dashboard):
+    # The panel leaves out targets that are no longer monitored. rules.test.yml proves that
+    # with promtool, on the panel's query with the variables filled in; this keeps the two equal.
+    expr = _panel(dashboard, 3)["targets"][0]["expr"]
+    assert "and on (target) pulsewatch_up" in expr
+    concrete = expr.replace("$__range", "30m").replace("$region", ".*").replace("$target", ".*")
+    tested = {
+        case["expr"]
+        for test in yaml.safe_load(RULES_TEST.read_text())["tests"]
+        for case in test.get("promql_expr_test", [])
+    }
+    assert concrete in tested
 
 
 def test_recording_rules_use_known_metrics():

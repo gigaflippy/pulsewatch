@@ -185,7 +185,8 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "Uptime (selected range)",
+      "title": "Average uptime (time range)",
+      "description": "Share of successful probes over the dashboard's time range (top right), averaged over the selected targets and regions. It is history, not current state: a target that recovered still pulls it down until its failures age out of the range. Use \"Targets down\" and \"Current status\" for right now. Targets removed from targets.yaml are left out, even if they failed inside the range.",
       "datasource": {
         "type": "prometheus",
         "uid": "pulsewatch-prometheus"
@@ -203,7 +204,7 @@
             "uid": "pulsewatch-prometheus"
           },
           "refId": "A",
-          "expr": "avg(avg_over_time(pulsewatch_up{region=~\"$region\", target=~\"$target\"}[$__range]))",
+          "expr": "avg(avg_over_time(pulsewatch_up{region=~\"$region\", target=~\"$target\"}[$__range]) and on (target) pulsewatch_up{region=~\"$region\", target=~\"$target\"})",
           "range": false,
           "instant": true
         }

@@ -200,7 +200,7 @@ scripts/trivy_gate.py  image-scan policy: fail on fixable critical vulnerabiliti
 scripts/release_meta.py release rules: tag must be v + the code's version; image name; release notes
 scripts/release_push.sh push the release image, pull it back by digest, check it runs the right version
 scripts/netpol_check.py proves on a live cluster that the NetworkPolicies are enforced
-tests/                 235 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
+tests/                 237 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
 requirements*.txt      hash-locked dependencies: runtime, build backend, dev (make lock)
 .github/workflows/     CI (15 jobs, plus `release` on version tags; section 7)
 .github/dependabot.yml weekly update PRs for every pin (pip, images, actions, Terraform)

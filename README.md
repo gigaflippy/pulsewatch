@@ -171,7 +171,7 @@ make alerts-telegram-off          # back to the sink only
 | Panel | Query basis |
 |---|---|
 | Targets up / down, current status per target | `pulsewatch_up` |
-| Uptime over the selected time range | `avg_over_time(pulsewatch_up[$__range])` |
+| Average uptime over the time range (history, not current state; targets no longer monitored are left out) | `avg_over_time(pulsewatch_up[$__range]) and on (target) pulsewatch_up` |
 | Up/down history (state timeline) | `pulsewatch_up` |
 | Latency p95 / p50 | `pulsewatch:latency_p95_seconds`, `histogram_quantile(0.5, …)` |
 | Uptime last 1h | `pulsewatch:uptime_ratio_1h` |
@@ -181,7 +181,7 @@ make alerts-telegram-off          # back to the sink only
 
 `Region` and `Target` dropdowns filter every panel, so the same dashboard works once several regions report into one Prometheus.
 
-The dashboard is provisioned read-only. To change it, edit it in the UI, export the JSON, and replace `deploy/grafana/dashboards/pulsewatch.json`. `tests/test_deploy_config.py` fails if a panel queries a metric that the code or the recording rules don't produce, so renames can't silently blank a panel.
+The dashboard is provisioned read-only. To change it, edit it in the UI, export the JSON, and replace `deploy/grafana/dashboards/pulsewatch.json`. `tests/test_deploy_config.py` fails if a panel queries a metric that the code or the recording rules don't produce, so renames can't silently blank a panel. The average-uptime query has a `promtool` unit test in `rules.test.yml` (a removed target no longer drags it down), and `test_deploy_config.py` checks that the test uses the panel's exact query.
 
 Compose publishes every port on `127.0.0.1` only, because Alertmanager, Prometheus and the alert sink have no login. If you change that, set `GRAFANA_ADMIN_PASSWORD` too.
 
