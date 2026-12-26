@@ -50,6 +50,25 @@ jobs:
       # Scope and strictness come from [tool.mypy] in pyproject.toml.
       - run: mypy
 
+  frontend:
+    # The dashboard frontend (frontend/, D-006): ESLint, TypeScript and Vitest, inside the
+    # Dockerfile's frontend-check stage, so CI uses exactly the pinned Node image and the
+    # npm lockfile (npm ci) that the image build uses. No Node setup on the runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Lint, typecheck and test the frontend
+        run: |
+          set -o pipefail
+          docker build --target frontend-check --progress=plain . 2>&1 | tee frontend.log
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          annotate() { python3 -c 'import sys; t=sys.stdin.read()[-12000:]; print("::error title=" + sys.argv[1] + "::" + t.replace("%","%25").replace("\r","").replace("\n","%0A"))' "$1"; }
+          grep -E 'error|Error|FAIL|✗|×|expected' frontend.log | tail -60 | annotate "frontend"
+          tail -80 frontend.log | annotate "frontend build log"
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -98,7 +117,7 @@ jobs:
           pip install -q --require-hashes --only-binary=:all: -r requirements.txt
           pip install -q --no-deps --no-build-isolation .
           pip check
-          python -c 'import pulsewatch.main, pulsewatch.alertsink'
+          python -c 'import pulsewatch.main, pulsewatch.alertsink, pulsewatch.dashboard'
       - name: Dev lockfile satisfies the package and its dev extra
         run: |
           python -m venv /tmp/dev && . /tmp/dev/bin/activate
@@ -118,8 +137,19 @@ jobs:
           docker run -d --name pw -p 8000:8000 \
             -v "$PWD/targets.example.yaml:/config/targets.yaml:ro" \
             -e PULSEWATCH_SCHEDULER_ENABLED=false pulsewatch:ci
-          for i in $(seq 1 20); do curl -fs localhost:8000/healthz && exit 0; sleep 1; done
-          docker logs pw; exit 1
+          for i in $(seq 1 20); do curl -fs localhost:8000/healthz && break; sleep 1; done
+          curl -fs localhost:8000/healthz || { docker logs pw; exit 1; }
+      - name: The image serves the built dashboard, and has no Node
+        run: |
+          docker run -d --name dash -p 8090:8090 --entrypoint pulsewatch-dashboard pulsewatch:ci
+          for i in $(seq 1 20); do curl -fs localhost:8090/healthz && break; sleep 1; done
+          curl -fs localhost:8090/ -o index.html || { docker logs dash; exit 1; }
+          grep -q '<title>Pulsewatch</title>' index.html
+          # Every script, stylesheet, font and logo the page uses is in the image.
+          python3 scripts/dashboard_assets.py http://localhost:8090
+          if docker run --rm --entrypoint sh pulsewatch:ci -c 'command -v node || command -v npm'; then
+            echo "::error title=image::node or npm found in the final image"; exit 1
+          fi
 
   image-scan:
     # Image security: Trivy scans the built image (Debian packages and Python wheels). The
@@ -223,6 +253,12 @@ jobs:
           curl -fs localhost:3000/api/dashboards/uid/pulsewatch-overview | grep -q '"title":"Pulsewatch overview"'
           curl -fs -u admin:admin localhost:3000/api/datasources/uid/pulsewatch-prometheus/health \
             | grep -q '"status":"OK"'
+      - name: Dashboard serves its page and colours the targets from Prometheus
+        run: |
+          python3 scripts/dashboard_assets.py http://localhost:8090
+          check() { python3 scripts/chaos_check.py --timeout 120 wait-dashboard "$@"; }
+          check example up --down --regions 1
+          check blackhole down --down local --regions 1
       - name: Watchdog heartbeat reaches the alert sink (dead man's switch armed)
         run: python3 scripts/chaos_check.py --timeout 120 wait-heartbeat ok
       - name: Inhibition holds back warnings for a target that is down everywhere
@@ -289,10 +325,11 @@ jobs:
         run: |
           annotate() { python3 -c 'import sys; t=sys.stdin.read()[-12000:]; print("::error title=" + sys.argv[1] + "::" + t.replace("%","%25").replace("\r","").replace("\n","%0A"))' "$1"; }
           docker compose ps 2>&1 | annotate "compose ps"
-          for svc in pulsewatch prometheus alertmanager alert-sink grafana; do
+          for svc in pulsewatch prometheus alertmanager alert-sink grafana dashboard; do
             docker compose logs --tail=40 "$svc" 2>&1 | annotate "$svc"
           done
           curl -fs localhost:9095/notifications 2>&1 | annotate "alert sink inbox"
+          curl -fs localhost:8090/api/status 2>&1 | annotate "dashboard status"
       - run: docker compose down -v
         if: always()
 
@@ -332,7 +369,7 @@ jobs:
       - run: kubectl apply -k deploy/k8s/overlays/kind
       - name: Wait for rollouts
         run: |
-          for d in pulsewatch prometheus grafana alertmanager alert-sink; do
+          for d in pulsewatch prometheus grafana alertmanager alert-sink dashboard; do
             kubectl -n pulsewatch rollout status deployment/$d --timeout=240s
           done
       - name: Port-forward
@@ -341,6 +378,7 @@ jobs:
           kubectl -n pulsewatch port-forward svc/prometheus 9090:9090 >/dev/null 2>&1 &
           kubectl -n pulsewatch port-forward svc/grafana 3000:3000 >/dev/null 2>&1 &
           kubectl -n pulsewatch port-forward svc/alert-sink 9095:9095 >/dev/null 2>&1 &
+          kubectl -n pulsewatch port-forward svc/dashboard 8090:8090 >/dev/null 2>&1 &
           sleep 5
       - name: API reports the kind region
         run: curl -fs localhost:8000/healthz | grep -q '"region":"kind-local"'
@@ -357,6 +395,11 @@ jobs:
           curl -fs localhost:3000/api/dashboards/uid/pulsewatch-overview | grep -q '"title":"Pulsewatch overview"'
           curl -fs -u admin:admin localhost:3000/api/datasources/uid/pulsewatch-prometheus/health \
             | grep -q '"status":"OK"'
+      - name: Dashboard serves its page and reads Prometheus in-cluster
+        run: |
+          python3 scripts/dashboard_assets.py http://localhost:8090
+          python3 scripts/chaos_check.py --timeout 120 wait-dashboard example up --down --regions 1
+          curl -fs localhost:8090/api/status | grep -q '"region":"kind-local"'
       - name: Results survive a pod restart (PVC)
         run: |
           curl -fs -X POST localhost:8000/targets/example/check >/dev/null
@@ -439,7 +482,7 @@ jobs:
             kubectl -n kube-system logs -l app=kindnet --tail=40 2>&1; } | annotate "networkpolicy"
           kubectl -n pulsewatch get events --sort-by=.lastTimestamp 2>&1 | tail -40 | annotate "events"
           { curl -fs localhost:9095/heartbeat; echo; curl -fs 'localhost:9095/notifications?receiver=deadman'; } 2>&1 | annotate "heartbeat"
-          for d in pulsewatch prometheus grafana alertmanager alert-sink; do
+          for d in pulsewatch prometheus grafana alertmanager alert-sink dashboard; do
             { kubectl -n pulsewatch get pods -l app.kubernetes.io/name=$d -o wide; \
               kubectl -n pulsewatch logs deploy/$d --tail=60 --all-containers 2>&1; \
               kubectl -n pulsewatch logs deploy/$d --previous --tail=60 2>&1; } | annotate "$d"
@@ -466,9 +509,10 @@ jobs:
           while IFS=/ read -r ns name; do
             kubectl -n "$ns" rollout status "deployment/$name" --timeout=240s
           done
-      - name: Port-forward Prometheus
+      - name: Port-forward Prometheus and the dashboard
         run: |
           kubectl -n pulsewatch port-forward svc/prometheus 9090:9090 >/dev/null 2>&1 &
+          kubectl -n pulsewatch port-forward svc/dashboard 8090:8090 >/dev/null 2>&1 &
           sleep 5
       - name: Prometheus discovers and scrapes every region
         run: |
@@ -482,6 +526,8 @@ jobs:
             sleep 2
           done
           q 'up{job="pulsewatch"}'; q 'count by (region) (pulsewatch_up)'; exit 1
+      - name: The dashboard sees both regions (one card per target, not one per region)
+        run: python3 scripts/chaos_check.py --timeout 180 wait-dashboard example up --down --regions 2
       - name: "NetworkPolicy: regions are isolated from each other and from monitoring"
         run: make netpol-check OVERLAY=deploy/k8s/overlays/multi-region
       - name: Diagnostics on failure
@@ -492,6 +538,7 @@ jobs:
           kubectl get events -A --sort-by=.lastTimestamp 2>&1 | tail -40 | annotate "events"
           kubectl -n pulsewatch logs deploy/prometheus --tail=60 2>&1 | annotate "prometheus"
           kubectl -n pulsewatch-eu logs deploy/pulsewatch --tail=40 2>&1 | annotate "pulsewatch-eu"
+          { curl -fs localhost:8090/api/status; kubectl -n pulsewatch logs deploy/dashboard --tail=40; } 2>&1 | annotate "dashboard"
           { kubectl get networkpolicy -A 2>&1; kubectl -n kube-system logs -l app=kindnet --tail=40 2>&1; } | annotate "networkpolicy"
 
   chaos:
@@ -514,11 +561,12 @@ jobs:
       - run: kubectl apply -k deploy/k8s/overlays/multi-region
       - name: Wait for rollouts
         run: make k8s-wait
-      - name: Port-forward Prometheus, Alertmanager and the alert sink
+      - name: Port-forward Prometheus, Alertmanager, the alert sink and the dashboard
         run: |
           kubectl -n pulsewatch port-forward svc/prometheus 9090:9090 >/dev/null 2>&1 &
           kubectl -n pulsewatch port-forward svc/alertmanager 9093:9093 >/dev/null 2>&1 &
           kubectl -n pulsewatch port-forward svc/alert-sink 9095:9095 >/dev/null 2>&1 &
+          kubectl -n pulsewatch port-forward svc/dashboard 8090:8090 >/dev/null 2>&1 &
           sleep 5
       - name: Steady state - both regions see the target up
         run: $CHECK wait-value 'count(pulsewatch_up{target="example"} == 1)' 2
@@ -527,6 +575,8 @@ jobs:
       - name: "Partition: only TargetDownInSomeRegions fires, routed to warn"
         run: |
           $CHECK wait-value 'pulsewatch_up{target="example", region="us-sim"}' 0
+          # The dashboard turns the card yellow as soon as us-sim sees it down.
+          $CHECK wait-dashboard example degraded --down us-sim --regions 2
           $CHECK wait-alert TargetDownInSomeRegions target=example region=us-sim
           $CHECK wait-delivered warn TargetDownInSomeRegions target=example region=us-sim
           # The other region still sees it up, so nothing pages and no error budget burns.
@@ -540,6 +590,8 @@ jobs:
       - name: "Kill region: ProbeRegionMissing warns; eu-sim alone keeps alerting"
         run: |
           $CHECK wait-value 'count(count by (region) (pulsewatch_up))' 1
+          # The card is green again: only the regions that report vote (consensus).
+          $CHECK wait-dashboard example up --down --regions 1
           $CHECK wait-alert ProbeRegionMissing region=us-sim
           $CHECK wait-delivered warn ProbeRegionMissing region=us-sim
           # A missing region is not a down region.
@@ -561,6 +613,7 @@ jobs:
           make chaos-heal CHAOS_NS=pulsewatch-us
           $CHECK wait-value 'count(count by (region) (pulsewatch_up))' 2
           $CHECK wait-value 'count(pulsewatch_up{target="example"} == 1)' 2
+          $CHECK wait-dashboard example up --down --regions 2
           $CHECK --timeout 120 wait-value 'count(ALERTS{alertname=~"Probe.*", alertstate="firing"}) or vector(0)' 0
       - name: Diagnostics on failure
         if: failure()
@@ -571,6 +624,7 @@ jobs:
           make chaos-alerts 2>&1 | annotate "prometheus alerts"
           curl -fsG localhost:9090/api/v1/query --data-urlencode 'query=pulsewatch_up' 2>&1 | annotate "pulsewatch_up"
           make alerts-inbox 2>&1 | annotate "alert sink inbox"
+          curl -fs localhost:8090/api/status 2>&1 | annotate "dashboard status"
           for ns in pulsewatch-eu pulsewatch-us; do
             kubectl -n $ns logs deploy/pulsewatch --tail=40 2>&1 | annotate "agent $ns"
           done
@@ -790,7 +844,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [lint, typecheck, test, pins, docker, image-scan, stack, k8s-manifests, kind,
+    needs: [lint, typecheck, frontend, test, pins, docker, image-scan, stack, k8s-manifests, kind,
       kind-multi-region, chaos, argocd, terraform-lock, terraform]
     permissions:
       contents: write # the GitHub release

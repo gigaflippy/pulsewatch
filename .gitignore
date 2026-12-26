@@ -16,3 +16,7 @@ scan/
 # Coverage data (pytest --cov)
 .coverage*
 htmlcov/
+
+# Dashboard frontend: dependencies, and the build output (Vite writes it into the package)
+frontend/node_modules/
+src/pulsewatch/web/

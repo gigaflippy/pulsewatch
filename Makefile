@@ -18,12 +18,13 @@ CHAOS_HOST ?= example.com
 .PHONY: help kind-up kind-down k8s-apply k8s-wait k8s-validate k8s-forward k8s-status \
 	argocd-up argocd-install argocd-bootstrap argocd-wait argocd-status argocd-ui \
 	alerts-test alerts-inbox alerts-telegram alerts-telegram-off tf-lock tf-upgrade lock lock-upgrade pin-images sync-images scan \
-	chaos-partition chaos-kill-region chaos-heal chaos-alerts netpol-check
+	chaos-partition chaos-kill-region chaos-heal chaos-alerts netpol-check frontend frontend-check
 
 help:
 	@echo "make kind-up       create kind cluster, build + load image, deploy, wait for rollout"
 	@echo "                   multi-region: make kind-up OVERLAY=deploy/k8s/overlays/multi-region"
-	@echo "make k8s-forward   port-forward API :8000, Prometheus :9090, Grafana :3000, Alertmanager :9093, sink :9095"
+	@echo "make k8s-forward   port-forward dashboard :8090, API :8000, Prometheus :9090, Grafana :3000,"
+	@echo "                   Alertmanager :9093, sink :9095"
 	@echo "make k8s-status    show pods/services in the $(NS) namespace"
 	@echo "make k8s-validate  render manifests and schema-check them (kubectl + kubeconform)"
 	@echo "make netpol-check  prove the NetworkPolicies are enforced (blocked paths blocked, control"
@@ -43,6 +44,10 @@ help:
 	@echo "make chaos-partition   cut region $(CHAOS_NS) off from $(CHAOS_HOST) (expect TargetDownInSomeRegions)"
 	@echo "make chaos-kill-region scale the $(CHAOS_NS) agent to zero (expect ProbeRegionMissing)"
 	@echo "make chaos-heal        undo both; make chaos-alerts lists what Prometheus has firing"
+	@echo ""
+	@echo "make frontend      build the dashboard frontend into src/pulsewatch/web (needs Node 22.12+;"
+	@echo "                   the Docker image builds it by itself)"
+	@echo "make frontend-check lint, typecheck and test the frontend (same as the CI frontend job)"
 	@echo ""
 	@echo "make tf-lock       add any missing provider checksums to infra/terraform/.terraform.lock.hcl"
 	@echo "make tf-upgrade    move the lockfile to the newest provider versions the constraints allow"
@@ -77,14 +82,16 @@ k8s-wait:
 	done
 
 k8s-forward:
-	@echo "API http://localhost:8000/docs  Prometheus http://localhost:9090  Grafana http://localhost:3000"
-	@echo "Alertmanager http://localhost:9093  alert sink http://localhost:9095/notifications  (Ctrl-C to stop)"
+	@echo "Dashboard http://localhost:8090  API http://localhost:8000/docs  Prometheus http://localhost:9090"
+	@echo "Grafana http://localhost:3000  Alertmanager http://localhost:9093"
+	@echo "alert sink http://localhost:9095/notifications  (Ctrl-C to stop)"
 	@trap 'kill 0' INT TERM; \
 	kubectl -n $(API_NS) port-forward svc/pulsewatch 8000:8000 & \
 	kubectl -n $(NS) port-forward svc/prometheus 9090:9090 & \
 	kubectl -n $(NS) port-forward svc/grafana 3000:3000 & \
 	kubectl -n $(NS) port-forward svc/alertmanager 9093:9093 & \
 	kubectl -n $(NS) port-forward svc/alert-sink 9095:9095 & \
+	kubectl -n $(NS) port-forward svc/dashboard 8090:8090 & \
 	wait
 
 k8s-status:
@@ -182,6 +189,14 @@ alerts-telegram:
 alerts-telegram-off:
 	kubectl -n $(NS) delete secret alertmanager-telegram --ignore-not-found
 	python3 scripts/alertmanager_mode.py sink -n $(NS)
+
+# Dashboard frontend (frontend/, D-006). npm ci installs exactly package-lock.json.
+# `npm run dev` in frontend/ gives hot reload against a dashboard backend on :8090.
+frontend:
+	cd frontend && npm ci && npm run build
+
+frontend-check:
+	cd frontend && npm ci && npm run check
 
 # Provider lockfile. CI runs tf-lock and fails if it changes the committed file.
 tf-lock:

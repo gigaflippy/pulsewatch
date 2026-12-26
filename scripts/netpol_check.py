@@ -90,6 +90,10 @@ def checks_for(overlay: str) -> list[Check]:
             Check(m, "alert-sink", svc(a, "pulsewatch"), 8000, False, "only Prometheus scrapes"),
             Check(m, "alert-sink", svc(m, "prometheus"), 9090, False, "sink has no egress"),
             Check(m, "alert-sink", "1.1.1.1", 443, False, "sink has no internet"),
+            Check(m, "dashboard", svc(m, "prometheus"), 9090, True, "dashboard reads Prometheus"),
+            Check(m, "dashboard", svc(m, "alertmanager"), 9093, False, "Prometheus only"),
+            Check(m, "dashboard", "1.1.1.1", 443, False, "dashboard has no internet"),
+            Check(a, "pulsewatch", svc(m, "dashboard"), 8090, False, "agent -> dashboard"),
         ]
     if overlay == "multi-region":
         eu, us = "pulsewatch-eu", "pulsewatch-us"
@@ -101,6 +105,9 @@ def checks_for(overlay: str) -> list[Check]:
             Check(eu, "pulsewatch", svc(m, "prometheus"), 9090, False, "agent -> Prometheus"),
             Check(us, "pulsewatch", svc(m, "alert-sink"), 9095, False, "agent -> alert sink"),
             Check(m, "alert-sink", svc(eu, "pulsewatch"), 8000, False, "only Prometheus scrapes"),
+            Check(m, "dashboard", svc(us, "pulsewatch"), 8000, False, "only Prometheus scrapes"),
+            Check(m, "dashboard", svc(m, "prometheus"), 9090, True, "dashboard reads Prometheus"),
+            Check(eu, "pulsewatch", svc(m, "dashboard"), 8090, False, "agent -> dashboard"),
         ]
     raise ValueError(f"unknown overlay {overlay!r} (kind or multi-region)")
 

@@ -25,10 +25,11 @@ On a fixed interval (every 30 seconds by default) it sends an HTTP request to ea
 
 - a REST API with uptime and latency numbers,
 - Prometheus **metrics**,
-- a Grafana **dashboard**,
+- the **Pulsewatch dashboard**, a page anyone can read: one card per target, green, yellow or red, with one plain sentence,
+- a Grafana **dashboard** for the details,
 - **alerts** that go to an inbox and, if you switch it on, to your phone through Telegram.
 
-The Python code is small (about 800 lines, including the alert inbox and its dead man's switch). The value of the project is everything around it: the same service runs in Docker Compose, in Kubernetes, in several simulated **regions** at once, created by Terraform and kept in sync by Argo CD. CI tests all of it on every pull request, on a real cluster. This is the work a DevOps or SRE team does every day, at a size one person can understand fully.
+The Python code is small (about 1,400 lines, including the alert inbox, its dead man's switch and the dashboard's backend), plus a small React frontend for the dashboard. The value of the project is everything around it: the same service runs in Docker Compose, in Kubernetes, in several simulated **regions** at once, created by Terraform and kept in sync by Argo CD. CI tests all of it on every pull request, on a real cluster. This is the work a DevOps or SRE team does every day, at a size one person can understand fully.
 
 Everything runs on your own machine. There is no cloud account, no registry and no cost.
 
@@ -53,6 +54,9 @@ flowchart LR
     G["Grafana<br/>dashboard"]
     P --> G
 
+    D["Pulsewatch dashboard<br/>one card per target"]
+    P --> D
+
     AM["Alertmanager<br/>routes, groups,<br/>inhibits"]
     P -- "firing alerts" --> AM
 
@@ -62,7 +66,7 @@ flowchart LR
     AM -.-> TG
 ```
 
-Five components, each doing one job:
+Six components, each doing one job:
 
 | Component | Job | Where the code or config is |
 |---|---|---|
@@ -71,6 +75,7 @@ Five components, each doing one job:
 | **Alertmanager** | Decides who gets told about each alert, and how often | `deploy/alertmanager/` |
 | **Alert sink** | A tiny inbox that receives every notification, so alerting can be tested without any account. It also watches the `Watchdog` heartbeat (dead man's switch) | `src/pulsewatch/alertsink.py` |
 | **Grafana** | Shows all of it as a dashboard | `deploy/grafana/` |
+| **Pulsewatch dashboard** | One card per target for people who don't read graphs: green, yellow or red, from the same conditions as the alerts, across every region (section 4.6) | `src/pulsewatch/dashboard.py` (backend), `frontend/` (page) |
 
 ---
 
@@ -112,7 +117,7 @@ sequenceDiagram
 
 ## 4. The ideas that make it more than a pinger
 
-Anyone can write a script that pings a URL. These five ideas are what a reviewer will ask about.
+Anyone can write a script that pings a URL. These six ideas are what a reviewer will ask about.
 
 ### 4.1 Consensus alerting across regions
 
@@ -167,6 +172,30 @@ The Kubernetes manifests are written once, as Kustomize **overlays** (`deploy/k8
 
 Nothing is copied between them, so they cannot drift apart. Tests enforce that.
 
+### 4.6 A dashboard that gets the colours right across regions
+
+Grafana is for people who read graphs. The Pulsewatch dashboard (http://localhost:8090) is for everyone else, and big enough for a NOC wall. From top to bottom:
+
+- a header with the logo, the regions, a pulsing **Live** dot, the date and time, a **Pause updates** button, a light/dark switch (dark is the default) and **Open Grafana**;
+- one summary banner, tinted by the worst state: "All 3 sites are up", or "1 site is down, 1 is slow" and a sentence naming which and where;
+- four big numbers: targets responding (with a ring gauge), the median latency now, the slowest p95 (which target, from which region) and the active alerts (page / warning);
+- one tile per target: a colour, a word (OK, Slow, Partial, Down), one sentence such as "Up in every region, 120 ms" or "Down in us-sim for 29 min", a live latency chart of the last 10 minutes (one line per region: solid blue, dashed, dotted, so regions differ by more than colour), each region's latest latency and the uptime over 24 hours;
+- on the right, the alerts Prometheus is firing now as cards (Watchdog, the heartbeat, is left out), and a **Live events** feed: each new chart point ("example responded in 120 ms from eu-sim", "no response from us-sim"), state changes and alerts that start or end, newest first.
+
+The page polls every 5 seconds; the data moves with Prometheus' 15-second scrapes. Accessibility is built in: Pause stops everything that updates on its own, and with `prefers-reduced-motion` the page starts paused and drops its animations; every control works from the keyboard with a visible focus ring and is at least 44 px tall; each tile has a spoken label with its state and sentence; the feed is a `role="log"` that screen readers don't announce row by row; `palette.test.ts` checks WCAG contrast (4.5:1 for text) in both themes.
+
+The hard part is the colour, because **each agent only knows its own region**. A page served by the eu agent can't know that us is failing. Only Prometheus sees every region, so the dashboard is its own small service (`pulsewatch-dashboard`, decision D-006) that asks Prometheus, with the alerts' own conditions:
+
+| Colour | Condition | The alert with that condition |
+|---|---|---|
+| Red | down in every region: `max by (target) (pulsewatch_up) == 0` | `TargetDown` |
+| Yellow | down in some regions but not all, or slow | `TargetDownInSomeRegions`, `TargetSlow` |
+| Green | up in every region, not slow | none |
+
+The dashboard reads the conditions as they are now and skips the alerts' `for:` wait, so a tile turns yellow or red a few minutes before the alert fires. "For 29 min" comes from the last change in `pulsewatch_up` over the last 24 hours, at one-minute steps; the uptime is the share of those minutes that were up. The chart is the mean latency per 2-minute window, every 15 seconds; the p95 is the recording rule `TargetSlow` uses; the alert cards come from Prometheus' `/api/v1/alerts`, so the dashboard still needs only one network flow, to Prometheus. The "Open Grafana" link points at `http://localhost:3000` (compose and `make k8s-forward`); set `DASHBOARD_GRAFANA_URL` to change it, or to an empty value to hide it. The CI `chaos` job checks the colours end to end: when us-sim loses its path to example.com, the card must turn yellow naming us-sim, and green again after the heal.
+
+The backend is Python (FastAPI) in the same package and image as the agent. The page is React and TypeScript, built by Vite in a Node stage of the Dockerfile, so the final image carries only the built files and no Node. The fonts (Space Grotesk for names and big numbers, Inter for text, both SIL OFL) and the logo are bundled, so the page works with no internet. The page sends no request anywhere but its own server (a Content-Security-Policy header enforces that).
+
 ---
 
 ## 5. Where everything lives
@@ -180,6 +209,7 @@ src/pulsewatch/        the Python service
   metrics.py             Prometheus series
   api.py                 FastAPI app: /healthz /targets /status /results /check /metrics, with response models so /docs shows every field; /docs and /redoc carry the Pulsewatch favicon and tab title
   alertsink.py           the local alert inbox (standard library only)
+  dashboard.py           `pulsewatch-dashboard`: reads Prometheus, decides each target's colour, serves the page and /api/status
   main.py                `pulsewatch` command
 
 deploy/                everything that runs the service
@@ -193,6 +223,11 @@ deploy/                everything that runs the service
   k8s/overlays/multi-region/   eu + us agents in their own namespaces, monitoring shared
   argocd/                Argo CD install (pinned) + the ApplicationSet that deploys the overlays
 
+frontend/              the dashboard page: React + TypeScript, built by Vite into src/pulsewatch/web/
+  src/describe.ts        the one sentence on each card
+  src/styles.css         light and dark palette (brand colours from docs/brand); palette.test.ts checks contrast
+  package-lock.json      exact npm versions, installed with `npm ci` (install scripts off in .npmrc)
+
 infra/terraform/       creates the kind cluster, loads the image, applies an overlay
 scripts/chaos_check.py checks used by the chaos experiments and the Prometheus restart check
 scripts/pin_images.py  finds images referenced by tag only, and pins them by digest; syncs image copies from docker-compose.yml
@@ -200,11 +235,12 @@ scripts/trivy_gate.py  image-scan policy: fail on fixable critical vulnerabiliti
 scripts/release_meta.py release rules: tag must be v + the code's version; image name; release notes
 scripts/release_push.sh push the release image, pull it back by digest, check it runs the right version
 scripts/netpol_check.py proves on a live cluster that the NetworkPolicies are enforced
-tests/                 254 tests: code, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
+scripts/dashboard_assets.py checks that a running dashboard serves its page, fonts and logo marks (CI)
+tests/                 304 tests: code, dashboard, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
 requirements*.txt      hash-locked dependencies: runtime, build backend, dev (make lock)
-.github/workflows/     CI (15 jobs, plus `release` on version tags; section 7)
-.github/dependabot.yml weekly update PRs for every pin (pip, images, actions, Terraform)
-Makefile               every command you type: kind-up, argocd-up, chaos-*, alerts-*
+.github/workflows/     CI (16 jobs, plus `release` on version tags; section 7)
+.github/dependabot.yml weekly update PRs for every pin (pip, npm, images, actions, Terraform)
+Makefile               every command you type: kind-up, argocd-up, chaos-*, alerts-*, frontend
 docker-compose.yml     the quickest way to run everything
 DECISIONS.md           the decisions you made, with options and reasons
 LICENSE                MIT (D-004)
@@ -219,6 +255,8 @@ When you change something, this table tells you where:
 | Change who gets notified | `deploy/alertmanager/alertmanager.yml` **and** `alertmanager-telegram.yml` (a test fails if they differ) |
 | Add a region | copy `deploy/k8s/overlays/multi-region/region-us/`, rename it, list it in the parent `kustomization.yaml` (the copy keeps the default-deny component) |
 | Let a workload make a new connection | `deploy/k8s/base/networkpolicy.yaml` (agent) or `deploy/k8s/monitoring/networkpolicy.yaml`, plus the expected flows in `tests/test_networkpolicy.py`. Everything not allowed there is blocked |
+| Change the dashboard page | `frontend/src/` (the sentence: `describe.ts`, colours: `styles.css`), then `make frontend-check`. `cd frontend && npm run dev` reloads as you type, against a backend on :8090 |
+| Change when a card is green, yellow or red | `classify()` in `src/pulsewatch/dashboard.py` and its tests in `tests/test_dashboard.py`. Keep it in step with `rules.yml` |
 | Add an API endpoint | `src/pulsewatch/api.py` (give it a response model, so `/docs` shows real fields) and `tests/test_api.py` |
 | Add or upgrade a Python dependency | `pyproject.toml`, then `make lock` (needs `pip install pip-tools`) and commit the `requirements*.txt` it changes |
 | Change an image version | the tag in `docker-compose.yml` (the source of truth). Delete the old `@sha256:…`, run `make pin-images`, then `make sync-images` to copy the new ref into `deploy/k8s/monitoring/` and the `env:` block of `ci.yml` |
@@ -238,6 +276,7 @@ When you change something, this table tells you where:
 | [kubectl](https://kubernetes.io/docs/tasks/tools/) | 1.30 or newer | Kubernetes, Argo CD |
 | [Terraform](https://developer.hashicorp.com/terraform/install) | 1.6 or newer (CI uses 1.9.8) | Terraform |
 | Python | 3.11 or newer | running tests or the service without Docker |
+| Node.js | 22.12 or newer | only for working on the dashboard frontend (the Docker image builds it by itself) |
 
 Optional, for `make k8s-validate`: `kubeconform`, `promtool` (comes with Prometheus) and `amtool` (comes with Alertmanager).
 
@@ -252,6 +291,7 @@ After any of them, these addresses work (Kubernetes needs `make k8s-forward` run
 
 | What | Address |
 |---|---|
+| Pulsewatch dashboard (a card per target; raw data at `/api/status`) | http://localhost:8090 |
 | API docs (every endpoint's fields and types, the 404 for an unknown target, and a "Try it out" button) | http://localhost:8000/docs |
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3000 |
@@ -271,7 +311,7 @@ make chaos-heal
 make kind-down
 ```
 
-Take a screenshot of Grafana while the partition is active. It is the best picture of the project to put in the README.
+Take a screenshot of Grafana while the partition is active. It is the best picture of the project to put in the README. A screenshot of the Pulsewatch dashboard (http://localhost:8090) at the same moment shows the same story for non-technical readers: a yellow tile naming us-sim.
 
 **When something goes wrong:**
 
@@ -287,27 +327,31 @@ Take a screenshot of Grafana while the partition is active. It is the best pictu
 | No Telegram message | Token or chat id is wrong, or you did not message the bot first | `make alerts-inbox` shows what Alertmanager sent. Alertmanager logs show the Telegram error (they contain the token, so do not paste them anywhere) |
 | `image-scan` fails in CI | A critical vulnerability with a fix is in the image. The job summary lists each CVE, its package and the version that fixes it | A Debian package: merge Dependabot's `python:3.13-slim` digest bump (or pin the newer digest yourself). A Python package: `make lock-upgrade`. Then `make scan` to confirm |
 | The `release` job fails with "tag … does not match" | The tag is not `v` + the version in the code | Delete the tag, set the version in both files, merge, tag again (section 7) |
+| The dashboard says "Can't load the status: Prometheus is unreachable" | Prometheus is still starting, or `DASHBOARD_PROMETHEUS_URL` is wrong | Wait half a minute. Compose and kind set it to `http://prometheus:9090` |
+| The dashboard shows "No probe agent is reporting yet" | Prometheus has no `pulsewatch_up` yet: the agents are starting, or none runs | Wait 30 seconds. Then check http://localhost:9090/targets |
+| The dashboard page says the frontend is not built | `pulsewatch-dashboard` runs from a source checkout without a build | `make frontend`, or use the Docker image, which builds it |
 | A test fails after you edit a config | The tests check that files agree with each other | Read the assertion message. It names the two things that differ |
 
 ---
 
 ## 7. What CI proves on every change
 
-CI (`.github/workflows/ci.yml`) runs 15 jobs on every push, and a 16th, `release`, on version tags. Most finish in 1 to 3 minutes. `chaos` takes about 20.
+CI (`.github/workflows/ci.yml`) runs 16 jobs on every push, and a 17th, `release`, on version tags. Most finish in 1 to 3 minutes. `chaos` takes about 20.
 
 | Job | What it proves |
 |---|---|
 | `lint` | Code style (ruff, at the locked version) |
 | `typecheck` | The code, scripts and tests pass mypy in strict mode (the service code is fully annotated and ships a `py.typed` marker) |
-| `test` | 254 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
+| `frontend` | The dashboard frontend passes ESLint, the TypeScript compiler (strict) and its Vitest tests (sentences, summary and numbers, the live events feed, charts, rendering, polling, pause and reduced motion, themes, errors, and WCAG contrast of the palette). It runs in the Dockerfile's `frontend-check` stage, so it uses the same pinned Node image and `npm ci` lockfile install as the image build |
+| `test` | 304 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
 | `pins` | Every image the repo pulls is pinned by digest (if not, the job prints the pinned refs to commit), and every copy of a `docker-compose.yml` image matches it (if not, an annotation on each stale line says to run `make sync-images`). The lockfiles install with `--require-hashes` and satisfy `pyproject.toml` (`pip check`) |
-| `docker` | The image builds and the container answers `/healthz` |
+| `docker` | The image builds and the container answers `/healthz`. The same image started as `pulsewatch-dashboard` serves the built page with its scripts, fonts and logo marks, and the final image has no Node |
 | `image-scan` | Trivy scans the image (Debian packages and Python wheels). It fails on a **critical vulnerability that has a fix**, and reports everything else in the job summary. The SBOM (`sbom.cdx.json`, CycloneDX: every package in the image with its version) and the full report are saved as the `image-scan` build artifact. Run the same scan locally with `make scan` |
-| `stack` | The full compose stack runs, probing the targets file that `PULSEWATCH_TARGETS` names (its log line lists them). Alert rules pass their unit tests (`promtool test rules`). Routing goes to the right receiver (`amtool`). A target that is always down produces `TargetDown`, and it arrives in the `page` inbox. The `Watchdog` heartbeat reaches the sink |
+| `stack` | The full compose stack runs, probing the targets file that `PULSEWATCH_TARGETS` names (its log line lists them). Alert rules pass their unit tests (`promtool test rules`). Routing goes to the right receiver (`amtool`). A target that is always down produces `TargetDown`, and it arrives in the `page` inbox. The `Watchdog` heartbeat reaches the sink. The dashboard serves its page and colours the always-down target red and `example` green |
 | `k8s-manifests` | Every overlay renders and is valid Kubernetes (kubeconform, strict) |
-| `kind` | One region on a real kind cluster: API, scrape, dashboard, results survive a pod restart, the SLO history survives a Prometheus restart (once a newly started Prometheus answers, the same samples are there for the same moment as before), alert routing, Telegram on/off with a fake token, and the dead man's switch: with Alertmanager stopped, then Prometheus, the sink reports `HeartbeatMissing`, and the heartbeat returns when each comes back. `make netpol-check`: forbidden connections are blocked from inside the pods, and a temporary allow rule opens one and closes it again (proof that the CNI enforces NetworkPolicy) |
-| `kind-multi-region` | Two regions: Prometheus discovers both and sees two distinct `region` labels across namespaces. `make netpol-check`: the agents can't reach each other or the monitoring stack |
-| `chaos` | All three chaos experiments: the right alert fires, reaches the right receiver, and the wrong alerts stay quiet |
+| `kind` | One region on a real kind cluster: API, scrape, Grafana dashboard, the Pulsewatch dashboard reading Prometheus through the NetworkPolicy, results survive a pod restart, the SLO history survives a Prometheus restart (once a newly started Prometheus answers, the same samples are there for the same moment as before), alert routing, Telegram on/off with a fake token, and the dead man's switch: with Alertmanager stopped, then Prometheus, the sink reports `HeartbeatMissing`, and the heartbeat returns when each comes back. `make netpol-check`: forbidden connections are blocked from inside the pods, and a temporary allow rule opens one and closes it again (proof that the CNI enforces NetworkPolicy) |
+| `kind-multi-region` | Two regions: Prometheus discovers both and sees two distinct `region` labels across namespaces, and the dashboard shows one card per target with both regions on it. `make netpol-check`: the agents can't reach each other or the monitoring stack |
+| `chaos` | All three chaos experiments: the right alert fires, reaches the right receiver, and the wrong alerts stay quiet. The dashboard card turns yellow naming us-sim during the partition, and green again after the heal |
 | `argocd` | Argo CD deploys the commit under test, all apps reach Synced/Healthy, and a deleted Deployment comes back by itself |
 | `terraform-lock` | The provider lockfile is complete for every platform |
 | `terraform` | `terraform apply` builds the whole platform, a second `plan` shows no changes, `destroy` cleans up |
@@ -344,6 +388,7 @@ These are deliberate trade-offs for a local, zero-cost project. Each one says wh
 - **The dead man's switch is inside the stack.** The alert sink notices when Alertmanager or Prometheus stops, but it can only log it and file it in its own inbox: it has no route to your phone, and it goes down with the machine. Production sends the `Watchdog` heartbeat to an external service that pages when the pings stop (section 4.2).
 - **Images are scanned when they are built, not afterwards.** A CVE published next week is only caught by the next CI run (Dependabot's weekly PRs trigger one). Production would also rescan the images that are deployed, on a schedule, or let the registry do it. Critical vulnerabilities with no fix yet pass the gate on purpose; they show up in the job summary.
 - **NetworkPolicies are by address and port, not by name.** The agent may reach any public address on any port (a target can be anywhere), and Prometheus reaches the Kubernetes API by port on private ranges, because the API server's address differs per cluster. Policies can't say "only api.telegram.org"; production would add an egress proxy or a CNI with DNS-aware policies (Cilium, Calico Enterprise). Traffic from a pod to its own node is outside NetworkPolicy, so on single-node kind every pod can still open a connection to the API server and the kubelet. Only Prometheus has an API token, and it can only read pods.
+- **The dashboard shows the conditions, not the alerts.** A tile turns yellow or red as soon as the regions disagree or all fail, while the alert waits its `for:` time (2 to 10 minutes) before it fires. A short blip can therefore turn a tile yellow and back without any alert. "For 29 min" is accurate to the minute and looks back 24 hours; an older change reads "for over 24 hours". The alert cards show what Prometheus fires, not what Alertmanager delivered or silenced (that inbox comes with D-006 step 3). The live events feed is built in the browser from successive polls, so it starts empty-ish on each page load and has no history.
 - **No authentication anywhere.** It is a local stack. Compose publishes every port on `127.0.0.1` only, and in Kubernetes you reach things through `kubectl port-forward`. Grafana's `admin/admin` is a local default.
 - **The image is side-loaded, not pulled.** `kind load` puts the image into the cluster directly, so no registry is needed. Argo CD therefore syncs manifests but not image versions. Released versions are on ghcr.io (section 7), but the manifests keep the local image so the stack runs with no registry and no network.
 - **Reproducible, not bit-for-bit identical.** Every input is pinned (Python packages with hashes, base and monitoring images by digest, actions by commit SHA, Terraform providers by lockfile), but `apt` packages inside the base image and file timestamps are not, so two builds of the same commit give the same software, not the same image digest. Argo CD's own install manifests are pinned by version, not digest. Dependabot bumps `docker-compose.yml` on its own, so its PR for a monitoring image stays red until `make sync-images` copies the new ref into `deploy/k8s/monitoring/` and `ci.yml` on the same branch. The other route, letting Dependabot's Kubernetes support bump the manifests too, would open a second PR per image, and nothing updates the CI env copy, so one source plus a sync command is simpler.
@@ -365,6 +410,8 @@ These are deliberate trade-offs for a local, zero-cost project. Each one says wh
 - *Why not just alert when a probe fails?* One location can be wrong. Consensus across regions removes false pages from a bad vantage point, and the partial case still produces a warning.
 - *What if the monitoring itself dies?* `ProbeRegionMissing` and `ProbeAgentsAbsent` cover lost probe agents, and `AlertmanagerNotificationsFailing` covers a broken receiver. Alertmanager being down is not covered (section 4.2).
 - *Why SLO burn rates on top of TargetDown?* TargetDown misses intermittent failures. A burn rate measures how fast the error budget goes, with a long and a short window so it is neither noisy nor slow to clear.
+- *Why is the dashboard a separate service, not a page in the agent?* Each agent only knows its own region, so a page in the agent could never say "down in us-sim, up elsewhere". Letting the agents query Prometheus would break the NetworkPolicy rule that agents can't reach the monitoring stack. A separate service in the monitoring namespace reads Prometheus, and the agents stay as they are (D-006).
+- *Why React, and why a build step for a few cards?* D-006 chose a real frontend stack (React or Svelte with Vite and TypeScript). React is proposed because it is the most widely used, and component tests with Testing Library are standard practice. The cost is contained: one lockfile installed with `npm ci`, Dependabot for npm, a build stage in the existing Dockerfile and one CI job, and no Node in the shipped image.
 - *Why Kustomize and not Helm?* There is one app with small differences per environment. Overlays express that directly, and kubectl and Argo CD support them with no extra tool.
 - *Is the build reproducible?* Every input is pinned: Python packages by version and hash (`requirements*.txt`, installed with `--require-hashes`, so a tampered or unlisted package fails the build), images by digest (a tag can be re-pushed; a digest can't), GitHub Actions by commit SHA, Terraform providers by lockfile. Dependabot opens a weekly PR per ecosystem, and CI decides whether it's safe. So nothing changes unless a reviewed PR changes it.
 - *How do you know the image is safe to ship?* CI scans every build with Trivy and fails on a critical vulnerability that has a fix. Lower severities and criticals with no fix yet are reported, not blocking, because a gate nobody can make green gets ignored. Each run keeps an SBOM (CycloneDX), so when a new CVE is announced you can check which builds contain the package without rebuilding anything.
@@ -385,6 +432,8 @@ These are deliberate trade-offs for a local, zero-cost project. Each one says wh
 | **Scrape** | Prometheus fetching `/metrics` from an agent |
 | **Recording rule** | A Prometheus query saved as a new series, for example `pulsewatch:target_up` |
 | **Alert rule** | A query that fires an alert when it stays true for the `for:` time |
+| **Pulsewatch dashboard** | The page at :8090 with one card per target, colours from Prometheus. Not the same as the Grafana dashboard |
+| **Vite** | The tool that builds the dashboard's TypeScript and CSS into a few static files |
 | **Dead man's switch** | An alarm that goes off when an "I'm alive" signal stops, for parts that can't report their own failure (here: the `Watchdog` heartbeat) |
 | **Severity** | `page` (wake someone up) or `warn` (look at it during the day) |
 | **Receiver** | Where Alertmanager sends a notification: `page`, `warn`, `default` |

@@ -126,6 +126,7 @@ class FakeServices:
         self.inbox: list[dict] = []
         self.am_alerts: list[dict] = []
         self.heartbeat: object = {"state": "waiting"}
+        self.dashboard: object = {"targets": []}
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -149,6 +150,8 @@ class FakeServices:
                     body = fake.am_alerts
                 elif url.path == "/heartbeat":
                     body = fake.heartbeat
+                elif url.path == "/api/status":
+                    body = fake.dashboard
                 else:
                     self.send_error(404)
                     return
@@ -166,7 +169,7 @@ class FakeServices:
 @pytest.fixture
 def fake(monkeypatch):
     f = FakeServices()
-    for var in ("PROMETHEUS_URL", "SINK_URL", "ALERTMANAGER_URL"):
+    for var in ("PROMETHEUS_URL", "SINK_URL", "ALERTMANAGER_URL", "DASHBOARD_URL"):
         monkeypatch.setenv(var, f.url)
     monkeypatch.setattr(cc.time, "sleep", lambda _: None)
     yield f
@@ -240,6 +243,44 @@ def test_cli_wait_heartbeat(fake, capsys):
     assert "expected an object with a state" in capsys.readouterr().err
 
 
+def _card(state, **regions):
+    return {
+        "name": "example",
+        "state": state,
+        "regions": [{"region": r, "up": up} for r, up in regions.items()],
+    }
+
+
+def test_card_matches():
+    partition = _card("degraded", **{"eu-sim": True, "us-sim": False})
+    assert cc.card_matches(partition, "degraded", ["us-sim"], 2)
+    assert cc.card_matches(partition, "degraded", None, None)
+    assert not cc.card_matches(partition, "degraded", ["eu-sim"], None)
+    assert not cc.card_matches(partition, "degraded", [], None)
+    assert not cc.card_matches(partition, "degraded", None, 1)
+    assert not cc.card_matches(partition, "up", None, None)
+    assert not cc.card_matches(None, "up", None, None)
+    assert cc.card_matches(_card("up", local=True), "up", [], 1)
+
+
+def test_dashboard_card_checks_the_shape():
+    assert cc.dashboard_card({"targets": [_card("up")]}, "example") == _card("up")
+    assert cc.dashboard_card({"targets": []}, "example") is None
+    with pytest.raises(RuntimeError, match="expected an object"):
+        cc.dashboard_card(["nope"], "example")
+    with pytest.raises(RuntimeError, match="dashboard targets"):
+        cc.dashboard_card({"targets": "nope"}, "example")
+
+
+def test_cli_wait_dashboard(fake, capsys):
+    assert cc.main(["--timeout", "0", "wait-dashboard", "example", "up"]) == 1
+    fake.dashboard = {"targets": [_card("degraded", **{"eu-sim": True, "us-sim": False})]}
+    args = ["wait-dashboard", "example", "degraded", "--down", "us-sim", "--regions", "2"]
+    assert cc.main(args) == 0
+    assert "ok: dashboard example" in capsys.readouterr().out
+    assert cc.main(["--timeout", "0", "wait-dashboard", "example", "degraded", "--down"]) == 1
+
+
 def test_cli_keeps_waiting_through_connection_errors(monkeypatch):
     monkeypatch.setenv("PROMETHEUS_URL", "http://127.0.0.1:9")  # nothing listens here
     monkeypatch.setattr(cc.time, "sleep", lambda _: None)
@@ -263,6 +304,8 @@ def test_ci_chaos_job_only_checks_real_alerts_on_the_right_receiver():
             receiver, name = argv[1], argv[2]
             assert name in alerts, argv
             assert alerts[name]["labels"]["severity"] == SEVERITY_FOR_RECEIVER[receiver], argv
+        elif cmd == "wait-dashboard":
+            assert argv[2] in ("up", "degraded", "down"), argv
         else:
             assert cmd == "wait-value", argv
 
@@ -277,6 +320,13 @@ def test_ci_chaos_job_exercises_each_failure_mode():
     }
     assert sources['alertname="ProbeAgentsAbsent"'] == 'alertname="ProbeRegionMissing"'
     assert inhibited == {"ProbeRegionMissing"}
+
+
+def test_ci_chaos_job_checks_the_dashboard_colours():
+    """The dashboard turns yellow for a partition, and green again after the heal."""
+    cards = [argv[1:] for argv in _chaos_commands() if argv[0] == "wait-dashboard"]
+    assert ["example", "degraded", "--down", "us-sim", "--regions", "2"] in cards
+    assert ["example", "up", "--down", "--regions", "2"] in cards
 
 
 def test_ci_chaos_job_uses_make_targets_that_exist():
