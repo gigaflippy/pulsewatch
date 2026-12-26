@@ -20,15 +20,22 @@ from pulsewatch.dashboard import (
     HISTORY_STEP,
     LOOKBACK,
     Q_LATENCY,
+    Q_LATENCY_SERIES,
+    Q_P95,
     Q_SLOW,
     Q_UP,
+    SERIES_POINTS,
+    ActiveAlert,
     RegionStatus,
     Snapshot,
     build_status,
     classify,
     create_app,
     run_start,
+    series_grid,
+    sort_alerts,
     target_since,
+    uptime_percent,
 )
 from tests.helpers import load_script
 
@@ -36,6 +43,7 @@ NOW = datetime(2026, 12, 26, 15, 0, tzinfo=UTC)
 T0 = (NOW - LOOKBACK).timestamp()
 STEP = HISTORY_STEP.total_seconds()
 ROOT = Path(__file__).resolve().parent.parent
+GRID = series_grid(NOW)
 
 
 def region(name="eu", up=True, since=None, slow=False, latency=None):
@@ -188,7 +196,7 @@ def fake_prometheus(
     def handler(request: httpx.Request) -> httpx.Response:
         if seen is not None:
             seen.append(request)
-        answer = responses[request.url.params["query"]]
+        answer = responses[request.url.params.get("query", request.url.path)]
         return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
 
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -215,6 +223,48 @@ def healthy_responses() -> dict[str, dict | httpx.Response]:
         },
         Q_LATENCY: vector((eu, "0.25"), (us, "NaN")),
         Q_SLOW: vector(({"alertname": "TargetSlow", **eu}, "1")),
+        Q_P95: vector((eu, "0.41"), (us, "NaN")),
+        Q_LATENCY_SERIES: {
+            "status": "success",
+            "data": {
+                "resultType": "matrix",
+                "result": [
+                    {"metric": eu, "values": [[GRID[-2], "0.2"], [GRID[-1], "0.25"]]},
+                    {"metric": us, "values": [[GRID[-1], "NaN"]]},
+                    {"metric": {}, "values": [[GRID[-1], "1"]]},
+                ],
+            },
+        },
+        "/api/v1/alerts": {
+            "status": "success",
+            "data": {
+                "alerts": [
+                    {
+                        "labels": {"alertname": "Watchdog", "severity": "none"},
+                        "annotations": {"summary": "heartbeat"},
+                        "state": "firing",
+                        "activeAt": "2026-12-26T10:00:00Z",
+                    },
+                    {
+                        "labels": {
+                            "alertname": "TargetDownInSomeRegions",
+                            "severity": "warn",
+                            **us,
+                        },
+                        "annotations": {"summary": "example is down from us-sim but up elsewhere"},
+                        "state": "firing",
+                        "activeAt": "2026-12-26T14:55:00Z",
+                    },
+                    {
+                        "labels": {"alertname": "TargetSlow", "severity": "warn", **eu},
+                        "annotations": {},
+                        "state": "pending",
+                        "activeAt": "2026-12-26T14:58:00Z",
+                    },
+                    {"labels": {"alertname": "Odd"}, "state": "firing"},
+                ]
+            },
+        },
     }
 
 
@@ -223,12 +273,12 @@ def instant_and_range(responses: dict[str, dict | httpx.Response]) -> httpx.Asyn
     matrix = responses[Q_UP]
 
     def handler(request: httpx.Request) -> httpx.Response:
-        q = request.url.params["query"]
+        q = request.url.params.get("query")
         if q == Q_UP and request.url.path == "/api/v1/query":
             assert isinstance(matrix, dict)
             rows = [(s["metric"], s["values"][-1][1]) for s in matrix["data"]["result"]]
             return httpx.Response(200, json=vector(*rows))
-        answer = responses[q]
+        answer = responses[request.url.params.get("query", request.url.path)]
         return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
 
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -243,6 +293,90 @@ async def test_snapshot_reads_every_query():
     assert snap.slow == {eu}
     assert snap.history[us][-1] == ((NOW - timedelta(minutes=5)).timestamp(), False)
     assert prom.base_url == "http://prom:9090"
+    assert snap.p95_s == {eu: 0.41}
+    assert snap.series == {eu: {GRID[-2]: 0.2, GRID[-1]: 0.25}, us: {GRID[-1]: None}}
+    # Watchdog and pending alerts are left out; a missing summary falls back to the name.
+    assert [(a.name, a.severity, a.target, a.region) for a in snap.alerts] == [
+        ("TargetDownInSomeRegions", "warn", "example", "us-sim"),
+        ("Odd", "none", None, None),
+    ]
+    assert snap.alerts[0].since == datetime(2026, 12, 26, 14, 55, tzinfo=UTC)
+    assert snap.alerts[1].summary == "Odd" and snap.alerts[1].since is None
+
+
+def test_series_grid_is_aligned_and_ten_minutes_long():
+    assert len(GRID) == SERIES_POINTS == 40
+    assert GRID[-1] == int(NOW.timestamp())
+    assert GRID[-1] - GRID[0] == 39 * 15
+    off = series_grid(NOW + timedelta(seconds=7))
+    assert off == GRID
+
+
+async def test_series_asks_for_the_grid_at_fifteen_second_steps():
+    seen: list[httpx.Request] = []
+    prom = dash.Prometheus("http://prom:9090", fake_prometheus(healthy_responses(), seen))
+    await prom.series(Q_LATENCY_SERIES, GRID)
+    [req] = seen
+    assert req.url.params["step"] == "15"
+    assert (req.url.params["start"], req.url.params["end"]) == (str(GRID[0]), str(GRID[-1]))
+
+
+async def test_alerts_without_data():
+    empty = {"status": "success", "data": {}}
+    prom = dash.Prometheus("http://prom:9090", fake_prometheus({"/api/v1/alerts": empty}))
+    assert await prom.alerts() == []
+    odd = {"status": "success", "data": "x"}
+    prom = dash.Prometheus("http://prom:9090", fake_prometheus({"/api/v1/alerts": odd}))
+    assert await prom.alerts() == []
+
+
+def test_uptime_percent():
+    assert uptime_percent([]) is None
+    assert uptime_percent([(0, True), (60, True), (120, False)]) == 66.667
+
+
+def test_sort_alerts_pages_first_then_oldest():
+    def alert(name, severity, minute=None):
+        since = None if minute is None else at(14, minute)
+        return ActiveAlert(name=name, severity=severity, summary=name, since=since)
+
+    out = sort_alerts(
+        [
+            alert("w-new", "warn", 50),
+            alert("x", "none"),
+            alert("p", "page", 55),
+            alert("w", "warn", 1),
+        ]
+    )
+    assert [a.name for a in out] == ["p", "w", "w-new", "x"]
+
+
+def test_build_status_live_fields():
+    eu, us = ("a", "eu"), ("a", "us")
+    alert = ActiveAlert(name="TargetSlow", severity="warn", summary="slow", target="a")
+    snap = Snapshot(
+        up={eu: True, us: False},
+        latency_s={eu: 0.1},
+        slow=set(),
+        history={eu: [(T0, True), (T0 + 60, True)], us: [(T0, True), (T0 + 60, False)]},
+        p95_s={eu: 0.4123},
+        series={eu: {GRID[0]: 0.1, GRID[-1]: 0.12345}, us: {GRID[-1]: None}},
+        alerts=[alert],
+    )
+    out = build_status(snap, NOW, grafana_url="http://g:3000")
+    assert out.regions == ["eu", "us"]
+    assert out.series_start == datetime.fromtimestamp(GRID[0], UTC)
+    assert out.series_step_seconds == 15
+    assert out.grafana_url == "http://g:3000"
+    assert out.alerts == [alert]
+    [t] = out.targets
+    assert t.uptime_percent == 75.0
+    r_eu, r_us = t.regions
+    assert r_eu.p95_ms == 412.3 and r_us.p95_ms is None
+    assert len(r_eu.latency_series) == 40
+    assert r_eu.latency_series[0] == 100.0 and r_eu.latency_series[-1] == 123.5
+    assert r_eu.latency_series[1] is None
+    assert r_us.latency_series == [None] * 40
 
 
 async def test_history_asks_for_the_lookback_at_one_minute_steps():
@@ -374,6 +508,26 @@ def test_run_reads_env_and_hands_off_to_uvicorn(monkeypatch):
     assert (captured["host"], captured["port"]) == ("127.0.0.1", 8123)
 
 
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        (None, "http://localhost:3000"),
+        ("http://grafana.lan:3000", "http://grafana.lan:3000"),
+        ("", None),
+    ],
+)
+def test_run_reads_the_grafana_link(monkeypatch, env, expected):
+    if env is None:
+        monkeypatch.delenv("DASHBOARD_GRAFANA_URL", raising=False)
+    else:
+        monkeypatch.setenv("DASHBOARD_GRAFANA_URL", env)
+    seen: dict = {}
+    monkeypatch.setattr(dash, "create_app", lambda url, grafana_url: seen.update(g=grafana_url))
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    dash.run()
+    assert seen["g"] == expected
+
+
 def test_entry_point_is_declared():
     pyproject = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
     assert 'pulsewatch-dashboard = "pulsewatch.dashboard:run"' in pyproject
@@ -388,12 +542,14 @@ PAGE = {
     "/": b'<title>Pulsewatch</title><link rel="icon" href="/favicon.svg">'
     b'<script src="/assets/index-a1.js"></script><link href="/assets/index-b2.css">',
     "/favicon.svg": b"<svg/>",
-    "/assets/index-a1.js": b'"/assets/pulsewatch-logo-c3.svg",'
-    b'"/assets/pulsewatch-logo-dark-d4.svg"',
+    "/assets/index-a1.js": b"\"data:image/svg+xml,%3csvg aria-label='Pulsewatch'%3e\","
+    b"\"data:image/svg+xml,%3csvg aria-label='Pulsewatch'%3e\"",
     "/assets/index-b2.css": b"url(/assets/space-grotesk-latin-400-normal-e5.woff2)"
-    b"url(/assets/space-grotesk-latin-600-normal-f6.woff2)",
-    "/assets/pulsewatch-logo-c3.svg": b"<svg/>",
-    "/assets/pulsewatch-logo-dark-d4.svg": b"<svg/>",
+    b"url(/assets/space-grotesk-latin-600-normal-f6.woff2)"
+    b"url(/assets/inter-latin-400-normal-c3.woff2)"
+    b"url(/assets/inter-latin-600-normal-d4.woff2)",
+    "/assets/inter-latin-400-normal-c3.woff2": b"wOF2",
+    "/assets/inter-latin-600-normal-d4.woff2": b"wOF2",
     "/assets/space-grotesk-latin-400-normal-e5.woff2": b"wOF2",
     "/assets/space-grotesk-latin-600-normal-f6.woff2": b"wOF2",
 }
@@ -419,12 +575,12 @@ def test_assets_crawl_reports_what_is_missing():
     page = dict(PAGE)
     del page["/assets/space-grotesk-latin-600-normal-f6.woff2"]
     page["/"] = page["/"].replace(b"<title>Pulsewatch</title>", b"")
-    page["/assets/index-a1.js"] = b'"/assets/pulsewatch-logo-c3.svg"'
+    page["/assets/index-a1.js"] = b"\"data:image/svg+xml,%3csvg aria-label='Pulsewatch'%3e\""
     _, problems = assets.crawl("http://d", fake_get(page))
     assert problems[0] == "page title is not Pulsewatch"
     assert any("space-grotesk-latin-600" in p and "404" in p for p in problems)
-    assert any(p.startswith("no logo (dark)") for p in problems)
     assert any(p.startswith("no font 600") for p in problems)
+    assert problems[-1] == "the script has 1 of the 2 brand marks (light and dark)"
 
 
 def test_assets_favicon_checks():

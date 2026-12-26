@@ -23,7 +23,7 @@ import logging
 import math
 import os
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from pathlib import Path
@@ -56,6 +56,20 @@ Q_LATENCY = (
     " / sum by (target, region) (rate(pulsewatch_probe_latency_seconds_count[5m]))"
 )
 Q_SLOW = 'ALERTS{alertname="TargetSlow", alertstate="firing"}'
+# The p95 the TargetSlow alert compares with 2 s (a recording rule in rules.yml).
+Q_P95 = "pulsewatch:latency_p95_seconds"
+# The live chart on each tile: mean round-trip time per 2-minute window (wide enough to
+# hold a probe of a 60 s target), sampled every SERIES_STEP for the last SERIES_POINTS
+# points (10 minutes).
+Q_LATENCY_SERIES = (
+    "sum by (target, region) (rate(pulsewatch_probe_latency_seconds_sum[2m]))"
+    " / sum by (target, region) (rate(pulsewatch_probe_latency_seconds_count[2m]))"
+)
+SERIES_STEP = timedelta(seconds=15)
+SERIES_POINTS = 40
+# Always firing on purpose (the heartbeat of the alerting path): not something to show.
+HIDDEN_ALERTS = frozenset({"Watchdog"})
+DEFAULT_GRAFANA_URL = "http://localhost:3000"
 
 # The built frontend, shipped inside the package (the image's frontend build stage puts it
 # there; locally, `npm run build` in frontend/ does).
@@ -110,6 +124,35 @@ class RegionStatus(BaseModel):
         examples=[120.4],
     )
     slow: bool = Field(description="TargetSlow is firing for this region (p95 above 2s).")
+    p95_ms: float | None = Field(
+        default=None,
+        description="95th percentile latency over the last 5 minutes (what TargetSlow uses).",
+        examples=[410.0],
+    )
+    latency_series: list[float | None] = Field(
+        default_factory=list,
+        description="The live chart: mean latency in ms per point, oldest first, starting at "
+        "series_start every series_step_seconds; null where there was no response.",
+    )
+
+    @field_serializer("since")
+    def _since(self, v: datetime | None) -> str | None:
+        return _iso(v)
+
+
+class ActiveAlert(BaseModel):
+    """An alert Prometheus is firing now (Watchdog, the heartbeat, is left out)."""
+
+    name: str = Field(examples=["TargetDown"])
+    severity: str = Field(examples=["page"])
+    summary: str = Field(examples=["example is down from every region"])
+    target: str | None = Field(default=None, examples=["example"])
+    region: str | None = Field(default=None, examples=["us-sim"])
+    since: datetime | None = Field(
+        default=None,
+        description="When the alert's condition became true (its pending start).",
+        json_schema_extra={"format": "date-time"},
+    )
 
     @field_serializer("since")
     def _since(self, v: datetime | None) -> str | None:
@@ -133,6 +176,12 @@ class TargetStatus(BaseModel):
     latency_ms: float | None = Field(
         description="Mean of the regions' latency_ms; null without responses.", examples=[120.4]
     )
+    uptime_percent: float | None = Field(
+        default=None,
+        description="Share of minutes up over lookback_hours, across the regions, to 3 "
+        "decimals; null without history.",
+        examples=[99.861],
+    )
     regions: list[RegionStatus]
 
     @field_serializer("since")
@@ -143,14 +192,29 @@ class TargetStatus(BaseModel):
 class DashboardStatus(BaseModel):
     generated_at: datetime = Field(json_schema_extra={"format": "date-time"})
     lookback_hours: int = Field(description="How far back `since` is looked up.", examples=[24])
+    regions: list[str] = Field(default_factory=list, description="Every region reporting now.")
+    series_start: datetime | None = Field(
+        default=None,
+        description="Time of the first point of every latency_series.",
+        json_schema_extra={"format": "date-time"},
+    )
+    series_step_seconds: int = Field(default=int(SERIES_STEP.total_seconds()))
     targets: list[TargetStatus] = Field(
         description="Worst first (down, degraded, up), then by name. Empty when no probe "
         "agent reports (ProbeAgentsAbsent)."
     )
+    alerts: list[ActiveAlert] = Field(
+        default_factory=list, description="Firing alerts, pages first, then oldest first."
+    )
+    grafana_url: str | None = Field(default=None, examples=[DEFAULT_GRAFANA_URL])
 
     @field_serializer("generated_at")
     def _generated(self, v: datetime) -> str:
         return v.isoformat()
+
+    @field_serializer("series_start")
+    def _series_start(self, v: datetime | None) -> str | None:
+        return _iso(v)
 
 
 # --- The status rules (pure functions) ----------------------------------------------------
@@ -166,6 +230,36 @@ class Snapshot:
     latency_s: dict[Key, float]
     slow: set[Key]
     history: dict[Key, list[tuple[float, bool]]]  # (unix time, up), oldest first
+    p95_s: dict[Key, float] = field(default_factory=dict)
+    series: dict[Key, dict[int, float | None]] = field(default_factory=dict)  # unix s -> s
+    alerts: list[ActiveAlert] = field(default_factory=list)
+
+
+def series_grid(now: datetime) -> list[int]:
+    """The SERIES_POINTS timestamps of the live chart, aligned to SERIES_STEP."""
+    step = int(SERIES_STEP.total_seconds())
+    end = int(now.timestamp()) // step * step
+    return [end - step * i for i in range(SERIES_POINTS - 1, -1, -1)]
+
+
+def uptime_percent(points: Iterable[tuple[float, bool]]) -> float | None:
+    values = [up for _, up in points]
+    return round(100 * sum(values) / len(values), 3) if values else None
+
+
+def _ms(seconds: float | None) -> float | None:
+    return None if seconds is None else round(seconds * 1000, 1)
+
+
+_ALERT_ORDER = {"page": 0, "warn": 1}
+
+
+def sort_alerts(alerts: list[ActiveAlert]) -> list[ActiveAlert]:
+    oldest = datetime.max.replace(tzinfo=UTC)
+    return sorted(
+        alerts,
+        key=lambda a: (_ALERT_ORDER.get(a.severity, 2), a.since or oldest, a.name, a.target or ""),
+    )
 
 
 def run_start(
@@ -215,42 +309,53 @@ _SEVERITY = {"down": 0, "degraded": 1, "up": 2}
 
 
 def build_status(
-    snap: Snapshot, now: datetime, lookback: timedelta = LOOKBACK, step: timedelta = HISTORY_STEP
+    snap: Snapshot,
+    now: datetime,
+    lookback: timedelta = LOOKBACK,
+    step: timedelta = HISTORY_STEP,
+    grafana_url: str | None = None,
 ) -> DashboardStatus:
     window_start = (now - lookback).timestamp()
+    grid = series_grid(now)
     by_target: dict[str, list[RegionStatus]] = {}
-    for (target, region), up in sorted(snap.up.items()):
-        latency = snap.latency_s.get((target, region))
+    for key, up in sorted(snap.up.items()):
+        target, region = key
+        points = snap.series.get(key, {})
         by_target.setdefault(target, []).append(
             RegionStatus(
                 region=region,
                 up=up,
-                since=run_start(
-                    snap.history.get((target, region), []),
-                    up,
-                    window_start,
-                    step.total_seconds(),
-                ),
-                latency_ms=None if latency is None else round(latency * 1000, 1),
-                slow=(target, region) in snap.slow,
+                since=run_start(snap.history.get(key, []), up, window_start, step.total_seconds()),
+                latency_ms=_ms(snap.latency_s.get(key)),
+                slow=key in snap.slow,
+                p95_ms=_ms(snap.p95_s.get(key)),
+                latency_series=[_ms(points.get(ts)) for ts in grid],
             )
         )
     targets = []
     for name, regions in by_target.items():
         state = classify(regions)
         latencies = [r.latency_ms for r in regions if r.latency_ms is not None]
+        history = [p for r in regions for p in snap.history.get((name, r.region), [])]
         targets.append(
             TargetStatus(
                 name=name,
                 state=state,
                 since=target_since(state, regions),
                 latency_ms=round(sum(latencies) / len(latencies), 1) if latencies else None,
+                uptime_percent=uptime_percent(history),
                 regions=regions,
             )
         )
     targets.sort(key=lambda t: (_SEVERITY[t.state], t.name))
     return DashboardStatus(
-        generated_at=now, lookback_hours=int(lookback.total_seconds() // 3600), targets=targets
+        generated_at=now,
+        lookback_hours=int(lookback.total_seconds() // 3600),
+        regions=sorted({region for _, region in snap.up}),
+        series_start=datetime.fromtimestamp(grid[0], UTC),
+        targets=targets,
+        alerts=sort_alerts(snap.alerts),
+        grafana_url=grafana_url,
     )
 
 
@@ -276,6 +381,10 @@ class Prometheus:
         self.client = client
 
     async def _get(self, path: str, params: dict[str, str]) -> list[dict[str, Any]]:
+        result = (await self._data(path, params)).get("result")
+        return result if isinstance(result, list) else []
+
+    async def _data(self, path: str, params: dict[str, str]) -> dict[str, Any]:
         try:
             resp = await self.client.get(f"{self.base_url}{path}", params=params)
             body = resp.json()
@@ -284,8 +393,8 @@ class Prometheus:
         if not isinstance(body, dict) or body.get("status") != "success":
             err = body.get("error", resp.status_code) if isinstance(body, dict) else body
             raise PrometheusError(f"Prometheus answered {resp.status_code}: {err}")
-        result = body["data"]["result"]
-        return result if isinstance(result, list) else []
+        data = body.get("data")
+        return data if isinstance(data, dict) else {}
 
     async def query(self, expr: str) -> dict[Key, float | None]:
         out: dict[Key, float | None] = {}
@@ -309,18 +418,60 @@ class Prometheus:
                 out[k] = [(float(ts), float(v) >= 1) for ts, v in series["values"]]
         return out
 
+    async def series(self, expr: str, grid: list[int]) -> dict[Key, dict[int, float | None]]:
+        """A range query over the live chart's grid: {key: {unix second: value or None}}."""
+        params = {
+            "query": expr,
+            "start": str(grid[0]),
+            "end": str(grid[-1]),
+            "step": str(int(SERIES_STEP.total_seconds())),
+        }
+        out: dict[Key, dict[int, float | None]] = {}
+        for s in await self._get("/api/v1/query_range", params):
+            if (k := _key(s["metric"])) is not None:
+                out[k] = {round(float(ts)): _number(v) for ts, v in s["values"]}
+        return out
+
+    async def alerts(self) -> list[ActiveAlert]:
+        """Firing alerts with their summaries (GET /api/v1/alerts), Watchdog left out."""
+        out = []
+        for a in (await self._data("/api/v1/alerts", {})).get("alerts") or []:
+            labels: dict[str, str] = a.get("labels", {})
+            name = labels.get("alertname", "")
+            if a.get("state") != "firing" or name in HIDDEN_ALERTS:
+                continue
+            active = a.get("activeAt")
+            out.append(
+                ActiveAlert(
+                    name=name,
+                    severity=labels.get("severity", "none"),
+                    summary=a.get("annotations", {}).get("summary", name),
+                    target=labels.get("target"),
+                    region=labels.get("region"),
+                    since=datetime.fromisoformat(active) if active else None,
+                )
+            )
+        return out
+
     async def snapshot(self, now: datetime) -> Snapshot:
-        up, latency, slow, history = await asyncio.gather(
-            self.query(Q_UP),
-            self.query(Q_LATENCY),
-            self.query(Q_SLOW),
+        # gather() is typed for up to six awaitables: the instant queries go first.
+        instant = asyncio.gather(
+            self.query(Q_UP), self.query(Q_LATENCY), self.query(Q_SLOW), self.query(Q_P95)
+        )
+        (up, latency, slow, p95), history, series, alerts = await asyncio.gather(
+            instant,
             self.history(Q_UP, now - LOOKBACK, now, HISTORY_STEP),
+            self.series(Q_LATENCY_SERIES, series_grid(now)),
+            self.alerts(),
         )
         return Snapshot(
             up={k: v is not None and v >= 1 for k, v in up.items()},
             latency_s={k: v for k, v in latency.items() if v is not None},
             slow=set(slow),
             history=history,
+            p95_s={k: v for k, v in p95.items() if v is not None},
+            series=series,
+            alerts=alerts,
         )
 
 
@@ -332,6 +483,7 @@ def create_app(
     client: httpx.AsyncClient | None = None,
     web_dir: Path = WEB_DIR,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    grafana_url: str | None = DEFAULT_GRAFANA_URL,
 ) -> FastAPI:
     http = client or httpx.AsyncClient(timeout=QUERY_TIMEOUT)
     prometheus = Prometheus(prometheus_url, http)
@@ -360,7 +512,7 @@ def create_app(
             return JSONResponse(
                 status_code=503, content={"detail": f"Prometheus is unreachable: {e}"}
             )
-        return build_status(snap, now)
+        return build_status(snap, now, grafana_url=grafana_url)
 
     @app.get("/favicon.svg", include_in_schema=False)
     def favicon() -> Response:
@@ -385,8 +537,11 @@ def run() -> None:
     host = os.environ.get("DASHBOARD_HOST", "0.0.0.0")
     port = int(os.environ.get("DASHBOARD_LISTEN_PORT", str(DEFAULT_PORT)))
     url = os.environ.get("DASHBOARD_PROMETHEUS_URL", DEFAULT_PROMETHEUS_URL)
+    # Where the "Open Grafana" link points: an address for the viewer's browser, not for
+    # this service (compose and `make k8s-forward` both publish Grafana on :3000).
+    grafana = os.environ.get("DASHBOARD_GRAFANA_URL", DEFAULT_GRAFANA_URL) or None
     log.info("dashboard on %s:%d, reading Prometheus at %s", host, port, url)
-    uvicorn.run(create_app(url), host=host, port=port, log_level="warning")
+    uvicorn.run(create_app(url, grafana_url=grafana), host=host, port=port, log_level="warning")
 
 
 if __name__ == "__main__":

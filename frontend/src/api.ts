@@ -9,6 +9,19 @@ export interface RegionStatus {
   since: string | null;
   latency_ms: number | null;
   slow: boolean;
+  /** p95 over the last 5 minutes (the number TargetSlow compares with 2 s). */
+  p95_ms: number | null;
+  /** The live chart: ms per point from series_start, every series_step_seconds. */
+  latency_series: (number | null)[];
+}
+
+export interface ActiveAlert {
+  name: string;
+  severity: string;
+  summary: string;
+  target: string | null;
+  region: string | null;
+  since: string | null;
 }
 
 export interface TargetStatus {
@@ -16,13 +29,20 @@ export interface TargetStatus {
   state: State;
   since: string | null;
   latency_ms: number | null;
+  /** Share of minutes up over lookback_hours, across the regions. */
+  uptime_percent: number | null;
   regions: RegionStatus[];
 }
 
 export interface DashboardStatus {
   generated_at: string;
   lookback_hours: number;
+  regions: string[];
+  series_start: string | null;
+  series_step_seconds: number;
   targets: TargetStatus[];
+  alerts: ActiveAlert[];
+  grafana_url: string | null;
 }
 
 export const STATUS_URL = "/api/status";

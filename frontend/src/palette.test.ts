@@ -13,9 +13,10 @@ function tokens(block: string): Palette {
   return out;
 }
 
-const darkStart = css.indexOf("@media (prefers-color-scheme: dark)");
-const light = tokens(css.slice(0, darkStart));
-const dark = { ...light, ...tokens(css.slice(darkStart, css.indexOf("}\n}", darkStart))) };
+// Dark is the default (:root); the light theme overrides it under [data-theme="light"].
+const lightStart = css.indexOf('[data-theme="light"]');
+const dark = tokens(css.slice(0, lightStart));
+const light = { ...dark, ...tokens(css.slice(lightStart, css.indexOf("}", lightStart))) };
 
 function rgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
@@ -70,6 +71,7 @@ describe.each([
   it("text meets WCAG AA (4.5:1)", () => {
     for (const surface of ["bg", "card", ...STATES.map((s) => `${s}-tint`)]) {
       expect(c("text", surface), `text on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      expect(c("muted", surface), `muted on ${surface}`).toBeGreaterThanOrEqual(4.5);
     }
     expect(c("muted", "bg")).toBeGreaterThanOrEqual(4.5);
     expect(c("muted", "card")).toBeGreaterThanOrEqual(4.5);
@@ -85,15 +87,23 @@ describe.each([
     }
   });
 
-  it("status colours are distinct from the brand blue and amber, and from each other", () => {
+  it("status colours are distinct from the brand blue, and from each other", () => {
     for (const s of STATES) {
       expect(hueDistance(p[s] as string, p.signal as string), `${s} vs signal`).toBeGreaterThan(40);
+      // The chart's signal-blue line must stay readable on a tinted (yellow/red) tile.
+      expect(c("signal", `${s}-tint`), `chart line on ${s}-tint`).toBeGreaterThanOrEqual(3);
     }
-    // Yellow is the closest call: amber means "outage" in the logo, yellow means "degraded".
-    expect(hueDistance(p.degraded as string, p.outage as string)).toBeGreaterThanOrEqual(12);
+    // Yellow sits close to the logo's amber in hue (the approved TARGET LOOK colours);
+    // the pill always says "Slow" or "Partial" in words, so hue is never the only signal.
+    expect(p.degraded).not.toBe(p.outage);
     expect(hueDistance(p.down as string, p.outage as string)).toBeGreaterThanOrEqual(25);
     expect(hueDistance(p.up as string, p.degraded as string)).toBeGreaterThanOrEqual(60);
-    expect(hueDistance(p.degraded as string, p.down as string)).toBeGreaterThanOrEqual(40);
+    expect(hueDistance(p.degraded as string, p.down as string)).toBeGreaterThanOrEqual(25);
+  });
+
+  it("borders and the chart base are visible, the muted line too", () => {
+    expect(c("border", "card"), "border on card").toBeGreaterThanOrEqual(1.3);
+    expect(c("muted", "card"), "dotted third-region line").toBeGreaterThanOrEqual(3);
   });
 });
 
@@ -101,4 +111,12 @@ it("contrast() matches known WCAG values", () => {
   expect(contrast("#000000", "#ffffff")).toBeCloseTo(21, 5);
   expect(contrast("#ffffff", "#ffffff")).toBe(1);
   expect(contrast("#767676", "#ffffff")).toBeCloseTo(4.54, 2);
+});
+
+it("uses the TARGET LOOK colours approved on 2026-12-26", () => {
+  expect([dark.bg, dark.card, dark.border, dark.text, dark.muted]).toEqual(["#0b1220", "#111a2e", "#24314d", "#e5e7eb", "#a3adbf"]);
+  expect([dark.up, dark.degraded, dark.down]).toEqual(["#4ade80", "#fde047", "#fca5a5"]);
+  expect([light.up, light.degraded, light.down]).toEqual(["#15803d", "#854d0e", "#b91c1c"]);
+  expect([light["up-tint"], light["degraded-tint"], light["down-tint"]]).toEqual(["#dcfce7", "#fef9c3", "#fee2e2"]);
+  expect([light.signal, dark.signal]).toEqual(["#2563eb", "#60a5fa"]);
 });

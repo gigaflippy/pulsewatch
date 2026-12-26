@@ -174,7 +174,15 @@ Nothing is copied between them, so they cannot drift apart. Tests enforce that.
 
 ### 4.6 A dashboard that gets the colours right across regions
 
-Grafana is for people who read graphs. The Pulsewatch dashboard (http://localhost:8090) is for everyone else: one card per target, a colour, a word and one sentence, such as "Up in every region, 120 ms" or "Down in us-sim since 14:02".
+Grafana is for people who read graphs. The Pulsewatch dashboard (http://localhost:8090) is for everyone else, and big enough for a NOC wall. From top to bottom:
+
+- a header with the logo, the regions, a pulsing **Live** dot, the date and time, a **Pause updates** button, a light/dark switch (dark is the default) and **Open Grafana**;
+- one summary banner, tinted by the worst state: "All 3 sites are up", or "1 site is down, 1 is slow" and a sentence naming which and where;
+- four big numbers: targets responding (with a ring gauge), the median latency now, the slowest p95 (which target, from which region) and the active alerts (page / warning);
+- one tile per target: a colour, a word (OK, Slow, Partial, Down), one sentence such as "Up in every region, 120 ms" or "Down in us-sim for 29 min", a live latency chart of the last 10 minutes (one line per region: solid blue, dashed, dotted, so regions differ by more than colour), each region's latest latency and the uptime over 24 hours;
+- on the right, the alerts Prometheus is firing now as cards (Watchdog, the heartbeat, is left out), and a **Live events** feed: each new chart point ("example responded in 120 ms from eu-sim", "no response from us-sim"), state changes and alerts that start or end, newest first.
+
+The page polls every 5 seconds; the data moves with Prometheus' 15-second scrapes. Accessibility is built in: Pause stops everything that updates on its own, and with `prefers-reduced-motion` the page starts paused and drops its animations; every control works from the keyboard with a visible focus ring and is at least 44 px tall; each tile has a spoken label with its state and sentence; the feed is a `role="log"` that screen readers don't announce row by row; `palette.test.ts` checks WCAG contrast (4.5:1 for text) in both themes.
 
 The hard part is the colour, because **each agent only knows its own region**. A page served by the eu agent can't know that us is failing. Only Prometheus sees every region, so the dashboard is its own small service (`pulsewatch-dashboard`, decision D-006) that asks Prometheus, with the alerts' own conditions:
 
@@ -184,9 +192,9 @@ The hard part is the colour, because **each agent only knows its own region**. A
 | Yellow | down in some regions but not all, or slow | `TargetDownInSomeRegions`, `TargetSlow` |
 | Green | up in every region, not slow | none |
 
-The dashboard reads the conditions as they are now and skips the alerts' `for:` wait, so a card turns yellow or red a few minutes before the alert fires. "Since 14:02" comes from the last change in `pulsewatch_up` over the last 24 hours, at one-minute steps. The CI `chaos` job checks the colours end to end: when us-sim loses its path to example.com, the card must turn yellow naming us-sim, and green again after the heal.
+The dashboard reads the conditions as they are now and skips the alerts' `for:` wait, so a tile turns yellow or red a few minutes before the alert fires. "For 29 min" comes from the last change in `pulsewatch_up` over the last 24 hours, at one-minute steps; the uptime is the share of those minutes that were up. The chart is the mean latency per 2-minute window, every 15 seconds; the p95 is the recording rule `TargetSlow` uses; the alert cards come from Prometheus' `/api/v1/alerts`, so the dashboard still needs only one network flow, to Prometheus. The "Open Grafana" link points at `http://localhost:3000` (compose and `make k8s-forward`); set `DASHBOARD_GRAFANA_URL` to change it, or to an empty value to hide it. The CI `chaos` job checks the colours end to end: when us-sim loses its path to example.com, the card must turn yellow naming us-sim, and green again after the heal.
 
-The backend is Python (FastAPI) in the same package and image as the agent. The page is React and TypeScript, built by Vite in a Node stage of the Dockerfile, so the final image carries only the built files and no Node. The font and logos are bundled, so the page works with no internet. The page sends no request anywhere but its own server (a Content-Security-Policy header enforces that).
+The backend is Python (FastAPI) in the same package and image as the agent. The page is React and TypeScript, built by Vite in a Node stage of the Dockerfile, so the final image carries only the built files and no Node. The fonts (Space Grotesk for names and big numbers, Inter for text, both SIL OFL) and the logo are bundled, so the page works with no internet. The page sends no request anywhere but its own server (a Content-Security-Policy header enforces that).
 
 ---
 
@@ -227,8 +235,8 @@ scripts/trivy_gate.py  image-scan policy: fail on fixable critical vulnerabiliti
 scripts/release_meta.py release rules: tag must be v + the code's version; image name; release notes
 scripts/release_push.sh push the release image, pull it back by digest, check it runs the right version
 scripts/netpol_check.py proves on a live cluster that the NetworkPolicies are enforced
-scripts/dashboard_assets.py checks that a running dashboard serves its page, fonts and logos (CI)
-tests/                 297 tests: code, dashboard, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
+scripts/dashboard_assets.py checks that a running dashboard serves its page, fonts and logo marks (CI)
+tests/                 304 tests: code, dashboard, configs, manifests, alerting, Terraform, Argo CD, pins, image scan, NetworkPolicy, releases
 requirements*.txt      hash-locked dependencies: runtime, build backend, dev (make lock)
 .github/workflows/     CI (16 jobs, plus `release` on version tags; section 7)
 .github/dependabot.yml weekly update PRs for every pin (pip, npm, images, actions, Terraform)
@@ -303,7 +311,7 @@ make chaos-heal
 make kind-down
 ```
 
-Take a screenshot of Grafana while the partition is active. It is the best picture of the project to put in the README.
+Take a screenshot of Grafana while the partition is active. It is the best picture of the project to put in the README. A screenshot of the Pulsewatch dashboard (http://localhost:8090) at the same moment shows the same story for non-technical readers: a yellow tile naming us-sim.
 
 **When something goes wrong:**
 
@@ -334,10 +342,10 @@ CI (`.github/workflows/ci.yml`) runs 16 jobs on every push, and a 17th, `release
 |---|---|
 | `lint` | Code style (ruff, at the locked version) |
 | `typecheck` | The code, scripts and tests pass mypy in strict mode (the service code is fully annotated and ships a `py.typed` marker) |
-| `frontend` | The dashboard frontend passes ESLint, the TypeScript compiler (strict) and its Vitest tests (sentences, rendering, polling, errors, and WCAG contrast of the palette). It runs in the Dockerfile's `frontend-check` stage, so it uses the same pinned Node image and `npm ci` lockfile install as the image build |
-| `test` | 297 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
+| `frontend` | The dashboard frontend passes ESLint, the TypeScript compiler (strict) and its Vitest tests (sentences, summary and numbers, the live events feed, charts, rendering, polling, pause and reduced motion, themes, errors, and WCAG contrast of the palette). It runs in the Dockerfile's `frontend-check` stage, so it uses the same pinned Node image and `npm ci` lockfile install as the image build |
+| `test` | 304 unit and config tests on Python 3.11, 3.12 and 3.13, installed from the hash-locked `requirements-dev.txt`, with a coverage gate: the run fails if any line or branch of `src/pulsewatch` is not covered (100%; a line that can't be tested needs an explicit `# pragma: no cover`) |
 | `pins` | Every image the repo pulls is pinned by digest (if not, the job prints the pinned refs to commit), and every copy of a `docker-compose.yml` image matches it (if not, an annotation on each stale line says to run `make sync-images`). The lockfiles install with `--require-hashes` and satisfy `pyproject.toml` (`pip check`) |
-| `docker` | The image builds and the container answers `/healthz`. The same image started as `pulsewatch-dashboard` serves the built page with its scripts, fonts and logos, and the final image has no Node |
+| `docker` | The image builds and the container answers `/healthz`. The same image started as `pulsewatch-dashboard` serves the built page with its scripts, fonts and logo marks, and the final image has no Node |
 | `image-scan` | Trivy scans the image (Debian packages and Python wheels). It fails on a **critical vulnerability that has a fix**, and reports everything else in the job summary. The SBOM (`sbom.cdx.json`, CycloneDX: every package in the image with its version) and the full report are saved as the `image-scan` build artifact. Run the same scan locally with `make scan` |
 | `stack` | The full compose stack runs, probing the targets file that `PULSEWATCH_TARGETS` names (its log line lists them). Alert rules pass their unit tests (`promtool test rules`). Routing goes to the right receiver (`amtool`). A target that is always down produces `TargetDown`, and it arrives in the `page` inbox. The `Watchdog` heartbeat reaches the sink. The dashboard serves its page and colours the always-down target red and `example` green |
 | `k8s-manifests` | Every overlay renders and is valid Kubernetes (kubeconform, strict) |
@@ -380,7 +388,7 @@ These are deliberate trade-offs for a local, zero-cost project. Each one says wh
 - **The dead man's switch is inside the stack.** The alert sink notices when Alertmanager or Prometheus stops, but it can only log it and file it in its own inbox: it has no route to your phone, and it goes down with the machine. Production sends the `Watchdog` heartbeat to an external service that pages when the pings stop (section 4.2).
 - **Images are scanned when they are built, not afterwards.** A CVE published next week is only caught by the next CI run (Dependabot's weekly PRs trigger one). Production would also rescan the images that are deployed, on a schedule, or let the registry do it. Critical vulnerabilities with no fix yet pass the gate on purpose; they show up in the job summary.
 - **NetworkPolicies are by address and port, not by name.** The agent may reach any public address on any port (a target can be anywhere), and Prometheus reaches the Kubernetes API by port on private ranges, because the API server's address differs per cluster. Policies can't say "only api.telegram.org"; production would add an egress proxy or a CNI with DNS-aware policies (Cilium, Calico Enterprise). Traffic from a pod to its own node is outside NetworkPolicy, so on single-node kind every pod can still open a connection to the API server and the kubelet. Only Prometheus has an API token, and it can only read pods.
-- **The dashboard shows the conditions, not the alerts.** A card turns yellow or red as soon as the regions disagree or all fail, while the alert waits its `for:` time (2 to 10 minutes) before it fires. A short blip can therefore turn a card yellow and back without any alert. "Since" is accurate to the minute and looks back 24 hours; an older change reads "for over 24 hours".
+- **The dashboard shows the conditions, not the alerts.** A tile turns yellow or red as soon as the regions disagree or all fail, while the alert waits its `for:` time (2 to 10 minutes) before it fires. A short blip can therefore turn a tile yellow and back without any alert. "For 29 min" is accurate to the minute and looks back 24 hours; an older change reads "for over 24 hours". The alert cards show what Prometheus fires, not what Alertmanager delivered or silenced (that inbox comes with D-006 step 3). The live events feed is built in the browser from successive polls, so it starts empty-ish on each page load and has no history.
 - **No authentication anywhere.** It is a local stack. Compose publishes every port on `127.0.0.1` only, and in Kubernetes you reach things through `kubectl port-forward`. Grafana's `admin/admin` is a local default.
 - **The image is side-loaded, not pulled.** `kind load` puts the image into the cluster directly, so no registry is needed. Argo CD therefore syncs manifests but not image versions. Released versions are on ghcr.io (section 7), but the manifests keep the local image so the stack runs with no registry and no network.
 - **Reproducible, not bit-for-bit identical.** Every input is pinned (Python packages with hashes, base and monitoring images by digest, actions by commit SHA, Terraform providers by lockfile), but `apt` packages inside the base image and file timestamps are not, so two builds of the same commit give the same software, not the same image digest. Argo CD's own install manifests are pinned by version, not digest. Dependabot bumps `docker-compose.yml` on its own, so its PR for a monitoring image stays red until `make sync-images` copies the new ref into `deploy/k8s/monitoring/` and `ci.yml` on the same branch. The other route, letting Dependabot's Kubernetes support bump the manifests too, would open a second PR per image, and nothing updates the CI env copy, so one source plus a sync command is simpler.

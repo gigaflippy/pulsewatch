@@ -17,6 +17,7 @@
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {
+    "@fontsource/inter": "6.0.0",
     "@fontsource/space-grotesk": "6.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

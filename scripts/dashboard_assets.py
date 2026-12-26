@@ -4,8 +4,9 @@
     dashboard_assets.py http://localhost:8090
 
 Fetches the page, then every /assets/... file it references, following references from the
-stylesheets and scripts too (the fonts and logos). Fails unless all of them load and the
-page has its script, stylesheet, both Space Grotesk weights, both logos and the favicon:
+stylesheets and scripts too (the fonts). Fails unless all of them load and the page has its
+script, stylesheet, both weights of Space Grotesk and of Inter, both brand marks (light and
+dark; small enough that Vite inlines them into the script as data: URIs) and the favicon:
 proof that the image really contains the frontend build, so the page works offline.
 Standard library only.
 """
@@ -24,9 +25,11 @@ REQUIRED = {
     "stylesheet": r"\.css$",
     "font 400": r"space-grotesk-latin-400-normal-.*\.woff2$",
     "font 600": r"space-grotesk-latin-600-normal-.*\.woff2$",
-    "logo": r"/pulsewatch-logo-[^/]*\.svg$",
-    "logo (dark)": r"/pulsewatch-logo-dark-.*\.svg$",
+    "text font 400": r"inter-latin-400-normal-.*\.woff2$",
+    "text font 600": r"inter-latin-600-normal-.*\.woff2$",
 }
+# The brand mark SVG, as Vite inlines it (URL-encoded) into the script.
+MARK = "aria-label='Pulsewatch'"
 
 Fetch = Callable[[str], bytes]
 
@@ -49,6 +52,7 @@ def crawl(base: str, get: Fetch = fetch) -> tuple[set[str], list[str]]:
         problems.append("/favicon.svg is not an SVG")
     seen: set[str] = set()  # loaded fine
     visited: set[str] = set()
+    marks = 0
     todo = sorted(set(ASSET_RE.findall(index)))
     while todo:
         path = todo.pop()
@@ -62,10 +66,14 @@ def crawl(base: str, get: Fetch = fetch) -> tuple[set[str], list[str]]:
             continue
         seen.add(path)
         if path.endswith((".css", ".js")):
-            todo += [p for p in ASSET_RE.findall(body.decode()) if p not in visited]
+            text = body.decode()
+            marks += text.count(MARK)
+            todo += [p for p in ASSET_RE.findall(text) if p not in visited]
     for what, pattern in REQUIRED.items():
         if not any(re.search(pattern, p) for p in seen):
             problems.append(f"no {what} among {sorted(seen)}")
+    if marks < 2:
+        problems.append(f"the script has {marks} of the 2 brand marks (light and dark)")
     return seen, problems
 
 

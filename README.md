@@ -32,7 +32,7 @@ docker compose up --build
 
 `docker compose logs pulsewatch | grep loaded` shows which targets the agent loaded. The agent reads the file at startup, so after editing `targets.yaml` recreate it: `docker compose up -d --force-recreate pulsewatch` (a plain `restart` can keep the old file, because many editors save by replacing it).
 
-- **Dashboard: http://localhost:8090**: one card per target, green, yellow or red and one plain sentence ("Up in every region, 120 ms", "Down in us-sim since 14:02"). See [Dashboard](#dashboard).
+- **Dashboard: http://localhost:8090**: a NOC-wall status page. A summary banner, four big numbers, one tile per target (green, yellow or red, one plain sentence such as "Up in every region, 120 ms" or "Down in us-sim for 29 min", and a live latency chart per region), the firing alerts and a live events feed. See [Dashboard](#dashboard).
 - API: http://localhost:8000/docs
 - Metrics: http://localhost:8000/metrics
 - Prometheus: http://localhost:9090 (try `pulsewatch_up` or `pulsewatch:latency_p95_seconds`)
@@ -188,17 +188,21 @@ The dashboard is provisioned read-only. To change it, edit it in the UI, export 
 
 ## Dashboard
 
-The Pulsewatch dashboard is for people who don't read PromQL: http://localhost:8090 (compose), or `make k8s-forward` on kind. One card per target, worst first:
+The Pulsewatch dashboard is for people who don't read PromQL, and big enough for a wall screen: http://localhost:8090 (compose), or `make k8s-forward` on kind. A summary banner ("1 site is down, 1 is slow", naming which and where), four big numbers (responding, median latency, slowest p95, active alerts), one tile per target, worst first, and on the right the firing alerts and a live events feed. Dark by default, with a light theme; **Pause updates** stops everything that moves, and with reduced motion the page starts paused.
+
+<!-- Screenshot for Georgi to add: docs/img/dashboard.png, taken during `make chaos-partition`. -->
+
+Each tile has a colour, a word (OK, Slow, Partial, Down), one sentence, a live latency chart of the last 10 minutes (one line per region: solid, dashed, dotted), each region's latest latency and the uptime over 24 hours:
 
 | Colour | When | Example sentence |
 |---|---|---|
 | Green | up in every region | "Up in every region, 120 ms" |
-| Yellow | down in some regions but not all, or `TargetSlow` fires | "Down in us-sim since 14:02", "Slow in eu-sim, 2.4 s" |
-| Red | down in every region | "Down in every region since 14:02" |
+| Yellow | down in some regions but not all, or `TargetSlow` fires | "Down in us-sim for 29 min", "Slow in eu-sim, 2.4 s" |
+| Red | down in every region | "Down in every region for 29 min" |
 
-These are the conditions of `TargetDown`, `TargetDownInSomeRegions` and `TargetSlow`, read from Prometheus as they are now (without the alerts' `for:` delay), so the colours are right for one region or many: a single agent only knows its own region. The latency is the mean round trip of the last 5 minutes, and "since" is when that region's state last changed (to the minute, looked up over the last 24 hours). The page polls every 15 seconds. The data behind it is one click away at `/api/status`.
+These are the conditions of `TargetDown`, `TargetDownInSomeRegions` and `TargetSlow`, read from Prometheus as they are now (without the alerts' `for:` delay), so the colours are right for one region or many: a single agent only knows its own region. The latency is the mean round trip of the last 5 minutes, "for 29 min" counts from when that region's state last changed (to the minute, looked up over the last 24 hours), and the alert cards are what Prometheus fires now (`/api/v1/alerts`, without the Watchdog heartbeat). The page polls every 5 seconds. "Open Grafana" points at http://localhost:3000; `DASHBOARD_GRAFANA_URL` changes it (empty hides it). The data behind it is one click away at `/api/status`.
 
-How it is built (D-006): `pulsewatch-dashboard` is a small FastAPI service from the same package and image as the agent (`src/pulsewatch/dashboard.py`). It reads the Prometheus HTTP API and serves a React + TypeScript frontend (`frontend/`, built with Vite). The image builds the frontend in a Node stage and keeps only the static files, so the final image has no Node, and the font (Space Grotesk, SIL OFL) and logos are bundled: the page works offline. The light and dark palettes come from `docs/brand`; the green, yellow and red status colours are kept apart from the brand blue and amber, and `palette.test.ts` checks their WCAG contrast.
+How it is built (D-006): `pulsewatch-dashboard` is a small FastAPI service from the same package and image as the agent (`src/pulsewatch/dashboard.py`). It reads the Prometheus HTTP API and serves a React + TypeScript frontend (`frontend/`, built with Vite). The image builds the frontend in a Node stage and keeps only the static files, so the final image has no Node, and the fonts (Space Grotesk and Inter, both SIL OFL) and logo are bundled: the page works offline. The palettes use the `docs/brand` colours (signal blue for the charts and links), with separate green, yellow and red status colours, and `palette.test.ts` checks WCAG contrast in both themes.
 
 Working on the frontend:
 
