@@ -1,8 +1,12 @@
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
 from pulsewatch.api import create_app
 from pulsewatch.config import Settings
+from pulsewatch.probe import ProbeResult
 
 
 @pytest.fixture
@@ -146,3 +150,52 @@ def test_openapi_documents_response_schemas(client):
     assert "additionalProperties" not in str(
         [ok_schema(p, m) for p, m in (("/healthz", "get"), ("/status", "get"))]
     )
+
+
+def test_docs_pages_carry_the_pulsewatch_brand(client):
+    """/docs and /redoc show the Pulsewatch favicon and tab title, not FastAPI's."""
+    for path in ("/docs", "/redoc"):
+        page = client.get(path)
+        assert page.status_code == 200
+        assert "<title>Pulsewatch API</title>" in page.text
+        assert 'href="/favicon.svg"' in page.text
+    icon = client.get("/favicon.svg")
+    assert icon.status_code == 200
+    assert icon.headers["content-type"] == "image/svg+xml"
+    # The schema is unchanged and doesn't list the helper routes.
+    paths = client.get("/openapi.json").json()["paths"]
+    assert "/favicon.svg" not in paths and "/docs" not in paths
+
+
+def test_packaged_favicon_matches_the_brand_file():
+    """The copy shipped in the package is the same file as docs/brand/favicon.svg."""
+    root = Path(__file__).resolve().parents[1]
+    packaged = root / "src/pulsewatch/static/favicon.svg"
+    assert packaged.read_bytes() == (root / "docs/brand/favicon.svg").read_bytes()
+
+
+def test_numbers_are_rounded_for_people(tmp_path, targets, mock_client):
+    """Latency to 0.1 ms and uptime to 3 decimals, not 14 digits of float noise."""
+    settings = Settings(db_path=tmp_path / "round.db", region="eu-test", scheduler_enabled=False)
+    app = create_app(settings, targets=targets, client=mock_client)
+    now = datetime.now(UTC)
+    storage = app.state.storage
+    for i, (up, ms) in enumerate([(True, 95.31234567891234), (True, 101.27777), (False, None)]):
+        storage.add(
+            ProbeResult(
+                target="good",
+                region="eu-test",
+                timestamp=now - timedelta(seconds=10 - i),
+                up=up,
+                status_code=200 if up else None,
+                latency_ms=ms,
+                error=None if up else "timeout",
+            )
+        )
+    with TestClient(app) as c:
+        good = {s["target"]: s for s in c.get("/status").json()}["good"]
+        assert good["uptime_percent"] == 66.667
+        assert good["latency_p50_ms"] == round(good["latency_p50_ms"], 1)
+        assert good["latency_p95_ms"] == round(good["latency_p95_ms"], 1)
+        latencies = [r["latency_ms"] for r in c.get("/targets/good/results").json()]
+        assert latencies == [None, 101.3, 95.3]
