@@ -1,0 +1,213 @@
+/* Pulsewatch dashboard. Brand colours from docs/brand/README.md; status colours are
+   separate on purpose (green / yellow / red, never the brand's blue or amber), and every
+   pair below is checked for WCAG contrast by palette.test.ts. Colour is used for meaning
+   only; each state is also spelled out in words. */
+
+:root {
+  /* brand */
+  --bg: #ffffff;
+  --text: #111827;
+  --signal: #2563eb;
+  --outage: #d97706;
+  /* surfaces */
+  --muted: #4b5563;
+  --card: #ffffff;
+  --border: #e5e7eb;
+  /* status: colour (text, dot, edge) and tint (badge and card background) */
+  --up: #15803d;
+  --up-tint: #f0fdf4;
+  --degraded: #806c00;
+  --degraded-tint: #fefce8;
+  --down: #b91c1c;
+  --down-tint: #fef2f2;
+  --error: #b91c1c;
+
+  color-scheme: light dark;
+  font-family: "Space Grotesk", system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1220;
+    --text: #e5e7eb;
+    --signal: #60a5fa;
+    --outage: #fbbf24;
+    --muted: #9ca3af;
+    --card: #111a2e;
+    --border: #1f2a44;
+    --up: #4ade80;
+    --up-tint: #0e2a1f;
+    --degraded: #e9e35c;
+    --degraded-tint: #29280f;
+    --down: #f87171;
+    --down-tint: #2e1519;
+    --error: #f87171;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+a {
+  color: var(--signal);
+}
+
+.page {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px clamp(16px, 4vw, 40px) 40px;
+}
+
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  margin-bottom: 28px;
+}
+
+.top__logo {
+  display: block;
+  height: 32px;
+  width: auto;
+}
+
+.top__meta {
+  margin: 0;
+  color: var(--muted);
+}
+
+.notice {
+  margin: 0 0 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.notice--error {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+  transition: opacity 0.3s ease;
+}
+
+/* The data on screen is older than the error above it. */
+.grid--stale {
+  opacity: 0.6;
+}
+
+.card {
+  --state: var(--up);
+  --tint: var(--up-tint);
+  padding: 16px 18px 18px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--state);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(17 24 39 / 6%);
+  transition:
+    background-color 0.6s ease,
+    border-color 0.6s ease;
+}
+
+.card--degraded {
+  --state: var(--degraded);
+  --tint: var(--degraded-tint);
+  background: var(--tint);
+}
+
+.card--down {
+  --state: var(--down);
+  --tint: var(--down-tint);
+  background: var(--tint);
+}
+
+.card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.card__name {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.card__sentence {
+  margin: 8px 0 0;
+}
+
+.badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px 2px 8px;
+  border: 1px solid var(--state);
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--state);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.badge__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--state);
+}
+
+/* A state change: one soft glow in the new colour, then still. */
+.card--changed {
+  animation: changed 1.6s ease-out;
+}
+
+@keyframes changed {
+  from {
+    box-shadow: 0 0 0 4px var(--state);
+  }
+  to {
+    box-shadow: 0 1px 2px rgb(17 24 39 / 6%);
+  }
+}
+
+.foot {
+  margin-top: 36px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.foot p {
+  margin: 4px 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .grid {
+    transition: none;
+  }
+
+  .card--changed {
+    animation: none;
+  }
+}

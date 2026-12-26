@@ -7,3 +7,6 @@
 tests
 deploy
 scan/
+# The frontend is built inside the image (Dockerfile frontend stages), never copied in.
+frontend/node_modules
+src/pulsewatch/web

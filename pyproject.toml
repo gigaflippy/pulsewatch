@@ -33,9 +33,13 @@ dev = [
 [project.scripts]
 pulsewatch = "pulsewatch.main:run"
 pulsewatch-alertsink = "pulsewatch.alertsink:run"
+pulsewatch-dashboard = "pulsewatch.dashboard:run"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pulsewatch"]
+# The dashboard frontend, built by Vite into src/pulsewatch/web/ (git-ignored, so it has to
+# be named here to be packaged). The image's frontend stage builds it before the wheel.
+artifacts = ["src/pulsewatch/web/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
