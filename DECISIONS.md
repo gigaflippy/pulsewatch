@@ -32,7 +32,9 @@ Open questions from nightly runs. Answer under **Georgi's answer** (one line is 
 
 **Also worth deciding (small):** create a `main` branch as the default? Right now the default branch is `claude/hello-test`, so PRs target that.
 
-**Georgi's answer:** Pulsewatch (2026-10-19). Build it in this repo (Option 2).
+**Georgi's answer:** Option 3, a React or Svelte frontend (Vite, TypeScript), served as static files by the dashboard service from option 2. Keep the build order above. Chosen in chat on 2026-12-26 (recorded by Claude at his request).
+- React or Svelte is not chosen yet. The first dashboard PR proposes one, with a short reason, and Georgi can change it in review.
+- Keep the costs option 3 names in check: one npm lockfile (`npm ci`), Dependabot for npm, a frontend build stage in the existing Dockerfile (no Node in the final image), and frontend lint, typecheck and tests in CI next to the Python jobs. Zero cost (D-001) still applies. Pulsewatch (2026-10-19). Build it in this repo (Option 2).
 
 **Spec (from Georgi's Pulsewatch project notes):** distributed uptime/latency monitor; flagship DevOps portfolio project; zero cost.
 - Python/FastAPI probes + API, Docker, GitHub Actions CI
@@ -66,7 +68,9 @@ Open questions from nightly runs. Answer under **Georgi's answer** (one line is 
 
 **Recommendation:** Option 1, with a README note that it runs unchanged on OpenTofu. If you care about open-source licensing, Option 3.
 
-**Georgi's answer:** Terraform (2026-10-20): it's what job postings ask for. The README notes it also runs on OpenTofu.
+**Georgi's answer:** Option 3, a React or Svelte frontend (Vite, TypeScript), served as static files by the dashboard service from option 2. Keep the build order above. Chosen in chat on 2026-12-26 (recorded by Claude at his request).
+- React or Svelte is not chosen yet. The first dashboard PR proposes one, with a short reason, and Georgi can change it in review.
+- Keep the costs option 3 names in check: one npm lockfile (`npm ci`), Dependabot for npm, a frontend build stage in the existing Dockerfile (no Node in the final image), and frontend lint, typecheck and tests in CI next to the Python jobs. Zero cost (D-001) still applies. Terraform (2026-10-20): it's what job postings ask for. The README notes it also runs on OpenTofu.
 
 ---
 
@@ -91,7 +95,9 @@ Open questions from nightly runs. Answer under **Georgi's answer** (one line is 
 
 **Recommendation:** Option 3 with Telegram as the real channel (Option 1). Answer "3 + Telegram" (or "3 + email") and the next run builds it. You create the bot token yourself whenever you like. No run will ever ask for or store it.
 
-**Georgi's answer:** 3 + Telegram (2026-10-21). Build the credential-free Alertmanager now (routing, inhibition, CI-tested against a webhook sink). Telegram is the real channel, switched on only when Georgi creates a local Secret himself. No run asks for or stores the token.
+**Georgi's answer:** Option 3, a React or Svelte frontend (Vite, TypeScript), served as static files by the dashboard service from option 2. Keep the build order above. Chosen in chat on 2026-12-26 (recorded by Claude at his request).
+- React or Svelte is not chosen yet. The first dashboard PR proposes one, with a short reason, and Georgi can change it in review.
+- Keep the costs option 3 names in check: one npm lockfile (`npm ci`), Dependabot for npm, a frontend build stage in the existing Dockerfile (no Node in the final image), and frontend lint, typecheck and tests in CI next to the Python jobs. Zero cost (D-001) still applies. 3 + Telegram (2026-10-21). Build the credential-free Alertmanager now (routing, inhibition, CI-tested against a webhook sink). Telegram is the real channel, switched on only when Georgi creates a local Secret himself. No run asks for or stores the token.
 
 ---
 
@@ -115,7 +121,9 @@ Open questions from nightly runs. Answer under **Georgi's answer** (one line is 
 
 **Recommendation:** MIT, copyright "Georgi Georgiev". Answer with one word (MIT, Apache-2.0 or none) and the next run adds the file.
 
-**Georgi's answer:** MIT (2026-11-03). I want people to be able to fork it and try it.
+**Georgi's answer:** Option 3, a React or Svelte frontend (Vite, TypeScript), served as static files by the dashboard service from option 2. Keep the build order above. Chosen in chat on 2026-12-26 (recorded by Claude at his request).
+- React or Svelte is not chosen yet. The first dashboard PR proposes one, with a short reason, and Georgi can change it in review.
+- Keep the costs option 3 names in check: one npm lockfile (`npm ci`), Dependabot for npm, a frontend build stage in the existing Dockerfile (no Node in the final image), and frontend lint, typecheck and tests in CI next to the Python jobs. Zero cost (D-001) still applies. MIT (2026-11-03). I want people to be able to fork it and try it.
 
 ---
 
@@ -139,13 +147,15 @@ Open questions from nightly runs. Answer under **Georgi's answer** (one line is 
 
 **Recommendation:** Option 1. Answer "1", "2" or "no".
 
-**Georgi's answer:** 1 (2026-11-03). Publish on version tags only. A versioned image is enough, I don't want a pile of latest builds.
+**Georgi's answer:** Option 3, a React or Svelte frontend (Vite, TypeScript), served as static files by the dashboard service from option 2. Keep the build order above. Chosen in chat on 2026-12-26 (recorded by Claude at his request).
+- React or Svelte is not chosen yet. The first dashboard PR proposes one, with a short reason, and Georgi can change it in review.
+- Keep the costs option 3 names in check: one npm lockfile (`npm ci`), Dependabot for npm, a frontend build stage in the existing Dockerfile (no Node in the final image), and frontend lint, typecheck and tests in CI next to the Python jobs. Zero cost (D-001) still applies. 1 (2026-11-03). Publish on version tags only. A versioned image is enough, I don't want a pile of latest builds.
 
 ---
 
 ## D-006 — How to build the product UI? (opened 2026-12-15)
 
-**Status:** open, waiting for Georgi. No UI work starts until this is answered.
+**Status:** answered 2026-12-26: option 3. UI work can start.
 
 **Context.** The hardening list is done (item 7, the release pipeline, is in review). Your product direction (2026-12-13): Pulsewatch gets its own dashboard that non-technical people can use: a card per target with a green/yellow/red status and one plain sentence, details one click away, gentle animation, the logo and favicon, one palette everywhere (including `/docs`), and the alert inbox on :9095 as readable alert cards instead of JSON. Prometheus, Alertmanager and Grafana stay as they are.
 
@@ -172,4 +182,6 @@ One fact shapes every option: **each region's agent only knows its own results**
 
 **Recommendation:** Option 2, starting with step 1. Answer "2", or "1"/"3", and say if you'd change the order.
 
-**Georgi's answer:**
+**Georgi's answer:** Option 3, a React or Svelte frontend (Vite, TypeScript), served as static files by the dashboard service from option 2. Keep the build order above. Chosen in chat on 2026-12-26 (recorded by Claude at his request).
+- React or Svelte is not chosen yet. The first dashboard PR proposes one, with a short reason, and Georgi can change it in review.
+- Keep the costs option 3 names in check: one npm lockfile (`npm ci`), Dependabot for npm, a frontend build stage in the existing Dockerfile (no Node in the final image), and frontend lint, typecheck and tests in CI next to the Python jobs. Zero cost (D-001) still applies.
