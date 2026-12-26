@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 import uvicorn
+import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -27,10 +30,12 @@ from pulsewatch.dashboard import (
     run_start,
     target_since,
 )
+from tests.helpers import load_script
 
 NOW = datetime(2026, 12, 26, 15, 0, tzinfo=UTC)
 T0 = (NOW - LOOKBACK).timestamp()
 STEP = HISTORY_STEP.total_seconds()
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def region(name="eu", up=True, since=None, slow=False, latency=None):
@@ -268,7 +273,9 @@ async def test_prometheus_unreachable():
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("Connection refused")
 
-    prom = dash.Prometheus("http://prom:9090", httpx.AsyncClient(transport=httpx.MockTransport(refuse)))
+    prom = dash.Prometheus(
+        "http://prom:9090", httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+    )
     with pytest.raises(dash.PrometheusError, match="ConnectError: Connection refused"):
         await prom.query(Q_UP)
 
@@ -356,7 +363,7 @@ def test_run_reads_env_and_hands_off_to_uvicorn(monkeypatch):
     monkeypatch.setenv("DASHBOARD_HOST", "127.0.0.1")
     monkeypatch.setenv("DASHBOARD_LISTEN_PORT", "8123")
     monkeypatch.setenv("DASHBOARD_PROMETHEUS_URL", "http://p:1")
-    captured = {}
+    captured: dict = {}
 
     def fake_run(app, host, port, log_level):
         captured.update(app=app, host=host, port=port)
@@ -371,3 +378,153 @@ def test_entry_point_is_declared():
     pyproject = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
     assert 'pulsewatch-dashboard = "pulsewatch.dashboard:run"' in pyproject
     assert '"src/pulsewatch/web/**"' in pyproject
+
+
+# --- scripts/dashboard_assets.py ------------------------------------------------------------
+
+assets = load_script("dashboard_assets")
+
+PAGE = {
+    "/": b'<title>Pulsewatch</title><link rel="icon" href="/favicon.svg">'
+    b'<script src="/assets/index-a1.js"></script><link href="/assets/index-b2.css">',
+    "/favicon.svg": b"<svg/>",
+    "/assets/index-a1.js": b'"/assets/pulsewatch-logo-c3.svg",'
+    b'"/assets/pulsewatch-logo-dark-d4.svg"',
+    "/assets/index-b2.css": b"url(/assets/space-grotesk-latin-400-normal-e5.woff2)"
+    b"url(/assets/space-grotesk-latin-600-normal-f6.woff2)",
+    "/assets/pulsewatch-logo-c3.svg": b"<svg/>",
+    "/assets/pulsewatch-logo-dark-d4.svg": b"<svg/>",
+    "/assets/space-grotesk-latin-400-normal-e5.woff2": b"wOF2",
+    "/assets/space-grotesk-latin-600-normal-f6.woff2": b"wOF2",
+}
+
+
+def fake_get(page: dict[str, bytes]):
+    def get(url: str) -> bytes:
+        path = url.removeprefix("http://d")
+        if path not in page:
+            raise OSError("HTTP Error 404: Not Found")
+        return page[path]
+
+    return get
+
+
+def test_assets_crawl_follows_css_and_js():
+    seen, problems = assets.crawl("http://d", fake_get(PAGE))
+    assert problems == []
+    assert len(seen) == 6
+
+
+def test_assets_crawl_reports_what_is_missing():
+    page = dict(PAGE)
+    del page["/assets/space-grotesk-latin-600-normal-f6.woff2"]
+    page["/"] = page["/"].replace(b"<title>Pulsewatch</title>", b"")
+    page["/assets/index-a1.js"] = b'"/assets/pulsewatch-logo-c3.svg"'
+    _, problems = assets.crawl("http://d", fake_get(page))
+    assert problems[0] == "page title is not Pulsewatch"
+    assert any("space-grotesk-latin-600" in p and "404" in p for p in problems)
+    assert any(p.startswith("no logo (dark)") for p in problems)
+    assert any(p.startswith("no font 600") for p in problems)
+
+
+def test_assets_favicon_checks():
+    no_icon = {**PAGE, "/": PAGE["/"].replace(b"/favicon.svg", b"/x.svg")}
+    assert "page has no /favicon.svg icon" in assets.crawl("http://d", fake_get(no_icon))[1]
+    bad_icon = {**PAGE, "/favicon.svg": b"<html>"}
+    assert "/favicon.svg is not an SVG" in assets.crawl("http://d", fake_get(bad_icon))[1]
+
+
+def test_assets_main_against_a_live_dashboard(web, capsys):
+    """The real fetch() and main(), against the app serving a minimal build."""
+    for path, body in PAGE.items():
+        if path.startswith("/assets/"):
+            (web / path.lstrip("/")).write_bytes(body)
+    (web / "assets" / "index-a1.js").write_bytes(PAGE["/assets/index-a1.js"])
+    (web / "index.html").write_bytes(PAGE["/"])
+    app = create_app("http://prom:9090", instant_and_range(healthy_responses()), web)
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        while not server.started:
+            time.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        assert assets.main([f"http://127.0.0.1:{port}/"]) == 0
+        assert "all 6 assets" in capsys.readouterr().out
+        (web / "assets" / "index-b2.css").unlink()
+        assert assets.main([f"http://127.0.0.1:{port}"]) == 1
+        assert "::error title=dashboard assets::/assets/index-b2.css" in capsys.readouterr().out
+    finally:
+        server.should_exit = True
+        thread.join(5)
+
+
+# --- wiring: compose, Kubernetes, image, CI, Dependabot -------------------------------------
+
+
+def _yaml(path: Path) -> list[dict]:
+    return [d for d in yaml.safe_load_all(path.read_text()) if d]
+
+
+def test_compose_and_kubernetes_agree():
+    [compose] = _yaml(ROOT / "docker-compose.yml")
+    svc = compose["services"]["dashboard"]
+    assert svc["entrypoint"] == ["pulsewatch-dashboard"]
+    assert svc["ports"] == [f"127.0.0.1:{dash.DEFAULT_PORT}:{dash.DEFAULT_PORT}"]
+    assert str(dash.DEFAULT_PORT) in svc["healthcheck"]["test"][-1]
+    docs = _yaml(ROOT / "deploy" / "k8s" / "monitoring" / "dashboard.yaml")
+    dep = next(d for d in docs if d["kind"] == "Deployment")
+    service = next(d for d in docs if d["kind"] == "Service")
+    [c] = dep["spec"]["template"]["spec"]["containers"]
+    env = {e["name"]: e["value"] for e in c["env"]}
+    assert env["DASHBOARD_PROMETHEUS_URL"] == svc["environment"]["DASHBOARD_PROMETHEUS_URL"]
+    assert env["DASHBOARD_PROMETHEUS_URL"] == dash.DEFAULT_PROMETHEUS_URL
+    assert c["ports"][0]["containerPort"] == service["spec"]["ports"][0]["port"]
+    assert service["spec"]["ports"][0]["port"] == dash.DEFAULT_PORT
+    # Not DASHBOARD_PORT: that is the name a Service link would inject.
+    assert "DASHBOARD_PORT" not in env and "DASHBOARD_PORT" not in svc["environment"]
+    kust = (ROOT / "deploy" / "k8s" / "monitoring" / "kustomization.yaml").read_text()
+    assert "- dashboard.yaml" in kust
+
+
+def test_image_builds_the_frontend_without_node_in_the_final_stage():
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    stages = dockerfile.split("\nFROM ")
+    final = stages[-1]
+    assert final.startswith("python:"), "the final image is the Python one"
+    assert "node" not in final.lower().replace("pulsewatch", "")
+    assert "COPY --from=frontend /build/src/pulsewatch/web ./src/pulsewatch/web" in dockerfile
+    assert "RUN npm ci" in dockerfile and "npm install" not in dockerfile
+    assert "AS frontend-check" in dockerfile
+    dockerignore = (ROOT / ".dockerignore").read_text().splitlines()
+    assert {"frontend/node_modules", "src/pulsewatch/web"} <= set(dockerignore)
+
+
+def test_npm_dependencies_are_exact_and_locked():
+    pkg = json.loads((ROOT / "frontend" / "package.json").read_text())
+    lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text())
+    for section in ("dependencies", "devDependencies"):
+        for name, version in pkg[section].items():
+            assert version[0].isdigit(), f"{name} {version}: pin an exact version"
+            assert lock["packages"][f"node_modules/{name}"]["version"] == version, name
+    npmrc = (ROOT / "frontend" / ".npmrc").read_text()
+    assert "save-exact=true" in npmrc and "ignore-scripts=true" in npmrc
+
+
+def test_ci_and_dependabot_cover_the_frontend():
+    [ci] = _yaml(ROOT / ".github" / "workflows" / "ci.yml")
+    steps = " ".join(s.get("run", "") for s in ci["jobs"]["frontend"]["steps"])
+    assert "docker build --target frontend-check" in steps
+    assert "frontend" in ci["jobs"]["release"]["needs"]
+    [dependabot] = _yaml(ROOT / ".github" / "dependabot.yml")
+    npm = [u for u in dependabot["updates"] if u["package-ecosystem"] == "npm"]
+    assert [u["directory"] for u in npm] == ["/frontend"]
+    scripts = json.loads((ROOT / "frontend" / "package.json").read_text())["scripts"]
+    assert scripts["check"] == "npm run lint && npm run typecheck && npm test"
+    assert "npm run lint && npm run typecheck && npm test" in (ROOT / "Dockerfile").read_text()
+
+
+def test_favicon_is_the_brand_one():
+    brand = (ROOT / "docs" / "brand" / "favicon.svg").read_bytes()
+    assert brand == dash._FAVICON

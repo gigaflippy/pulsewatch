@@ -100,7 +100,7 @@ def test_single_writer_for_sqlite():
 
 
 @pytest.mark.parametrize(
-    "name", ["pulsewatch", "prometheus", "grafana", "alertmanager", "alert-sink"]
+    "name", ["pulsewatch", "prometheus", "grafana", "alertmanager", "alert-sink", "dashboard"]
 )
 def test_containers_are_hardened(name):
     dep = _find("Deployment", name)
@@ -151,22 +151,25 @@ def test_images_pinned_like_compose():
 def test_overlay_pins_local_image():
     k = yaml.safe_load((OVERLAY / "kustomization.yaml").read_text())
     [img] = k["images"]
-    # The alert sink runs from the same locally built image as the probe agents.
-    for name in ("pulsewatch", "alert-sink"):
+    # The alert sink and the dashboard run from the same locally built image as the agents.
+    for name in ("pulsewatch", "alert-sink", "dashboard"):
         assert img["name"] == _container(_find("Deployment", name))["image"]
         assert _container(_find("Deployment", name))["imagePullPolicy"] == "IfNotPresent"
     multi = yaml.safe_load((MULTI / "monitoring" / "kustomization.yaml").read_text())
     assert multi["images"] == k["images"]
 
 
-def test_alert_sink_runs_as_dockerfile_user_and_entry_point():
+@pytest.mark.parametrize(
+    ("name", "module"), [("alert-sink", "alertsink"), ("dashboard", "dashboard")]
+)
+def test_image_tools_run_as_dockerfile_user_and_entry_point(name, module):
     dockerfile = (ROOT / "Dockerfile").read_text()
     pyproject = (ROOT / "pyproject.toml").read_text()
-    dep = _find("Deployment", "alert-sink")
+    dep = _find("Deployment", name)
     pod = dep["spec"]["template"]["spec"]
     assert f"--uid {pod['securityContext']['runAsUser']}" in dockerfile
     [cmd] = _container(dep)["command"]
-    assert f'{cmd} = "pulsewatch.alertsink:run"' in pyproject
+    assert f'{cmd} = "pulsewatch.{module}:run"' in pyproject
 
 
 @pytest.mark.skipif(
@@ -177,7 +180,14 @@ def test_overlay_renders():
     out = subprocess.run([*cmd, str(OVERLAY)], check=True, capture_output=True, text=True).stdout
     docs = [d for d in yaml.safe_load_all(out) if d]
     workloads = {d["metadata"]["name"] for d in docs if d["kind"] == "Deployment"}
-    assert workloads == {"pulsewatch", "prometheus", "grafana", "alertmanager", "alert-sink"}
+    assert workloads == {
+        "pulsewatch",
+        "prometheus",
+        "grafana",
+        "alertmanager",
+        "alert-sink",
+        "dashboard",
+    }
     assert all(
         d["metadata"].get("namespace") == "pulsewatch"
         for d in docs

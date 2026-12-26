@@ -3,7 +3,7 @@
 
 # Dashboard frontend (frontend/, D-006). Node exists only in these stages: the final image
 # gets the built static files, inside the Python package, and no Node at all.
-FROM node:24-slim AS frontend-deps
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS frontend-deps
 WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./
 # Exact versions from the lockfile; .npmrc turns off dependency install scripts.

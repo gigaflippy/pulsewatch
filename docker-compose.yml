@@ -1,5 +1,5 @@
-# All ports are published on 127.0.0.1 only. Alertmanager, Prometheus and the alert sink
-# have no authentication, so they must not be reachable from the local network.
+# All ports are published on 127.0.0.1 only. Alertmanager, Prometheus, the alert sink and
+# the dashboard have no authentication, so they must not be reachable from the local network.
 services:
   pulsewatch:
     build: .
@@ -59,6 +59,21 @@ services:
       - "127.0.0.1:9095:9095"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9095/healthz', timeout=2)"]
+    restart: unless-stopped
+
+  # The Pulsewatch dashboard (D-006): one card per target, coloured from Prometheus.
+  # http://localhost:8090 (raw data: http://localhost:8090/api/status)
+  dashboard:
+    build: .
+    entrypoint: ["pulsewatch-dashboard"]
+    environment:
+      DASHBOARD_PROMETHEUS_URL: http://prometheus:9090
+    ports:
+      - "127.0.0.1:8090:8090"
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=2)"]
     restart: unless-stopped
 
   grafana:
