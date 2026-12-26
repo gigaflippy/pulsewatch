@@ -6,10 +6,13 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from importlib.resources import files
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.responses import HTMLResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field, field_serializer
 
@@ -21,6 +24,19 @@ from pulsewatch.scheduler import Scheduler
 from pulsewatch.storage import Storage
 
 log = logging.getLogger(__name__)
+
+# The brand mark (docs/brand/favicon.svg), shipped inside the package so the image has it.
+_FAVICON = files("pulsewatch").joinpath("static/favicon.svg").read_bytes()
+
+
+def _ms(v: float | None) -> float | None:
+    """Milliseconds to 0.1 ms: '95.3', not '95.31234567891234'."""
+    return None if v is None else round(v, 1)
+
+
+def _pct(v: float | None) -> float | None:
+    """Percent to 3 decimals, enough to tell 99.999 from 100."""
+    return None if v is None else round(v, 3)
 
 
 # Response models. They only describe what the endpoints already returned as plain dicts,
@@ -73,7 +89,7 @@ class ProbeResultOut(BaseModel):
             timestamp=r.timestamp,
             up=r.up,
             status_code=r.status_code,
-            latency_ms=r.latency_ms,
+            latency_ms=_ms(r.latency_ms),
             error=r.error,
         )
 
@@ -145,7 +161,15 @@ def create_app(
             await scheduler.stop()
             storage.close()
 
-    app = FastAPI(title="Pulsewatch", version=__version__, lifespan=lifespan)
+    # docs_url/redoc_url off: the routes below serve the same pages with the Pulsewatch
+    # favicon and tab title instead of FastAPI's.
+    app = FastAPI(
+        title="Pulsewatch",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+    )
     app.state.storage = storage
     app.state.scheduler = scheduler
     app.state.metrics = metrics
@@ -180,9 +204,9 @@ def create_app(
                     target=s.target,
                     window_seconds=s.window_seconds,
                     checks=s.checks,
-                    uptime_percent=s.uptime_percent,
-                    latency_p50_ms=s.latency_p50_ms,
-                    latency_p95_ms=s.latency_p95_ms,
+                    uptime_percent=_pct(s.uptime_percent),
+                    latency_p50_ms=_ms(s.latency_p50_ms),
+                    latency_p95_ms=_ms(s.latency_p95_ms),
                     last=ProbeResultOut.of(s.last) if s.last else None,
                 )
             )
@@ -201,6 +225,26 @@ def create_app(
         """Run one probe immediately (useful for testing a target)."""
         target = _get_target(name)
         return ProbeResultOut.of(await scheduler.run_once(target))
+
+    @app.get("/favicon.svg", include_in_schema=False)
+    def favicon() -> Response:
+        return Response(_FAVICON, media_type="image/svg+xml")
+
+    @app.get("/docs", include_in_schema=False)
+    def docs() -> HTMLResponse:
+        return get_swagger_ui_html(
+            openapi_url="/openapi.json",
+            title="Pulsewatch API",
+            swagger_favicon_url="/favicon.svg",
+        )
+
+    @app.get("/redoc", include_in_schema=False)
+    def redoc() -> HTMLResponse:
+        return get_redoc_html(
+            openapi_url="/openapi.json",
+            title="Pulsewatch API",
+            redoc_favicon_url="/favicon.svg",
+        )
 
     @app.get("/metrics")
     def prometheus_metrics() -> Response:

@@ -8,7 +8,7 @@ A watch face with a square digital signal on it. The signal stays up (blue), dro
 | `pulsewatch-logo-dark.svg` | Mark and name, for dark backgrounds |
 | `pulsewatch-mark.svg` | Mark only, light backgrounds |
 | `pulsewatch-mark-dark.svg` | Mark only, dark backgrounds |
-| `favicon.svg` | Small sizes (browser tab, avatar). Dark tile, thicker lines |
+| `favicon.svg` | Small sizes (browser tab, avatar). Dark tile, thicker lines. A copy ships in `src/pulsewatch/static/` for the API's `/docs` and `/redoc` tab icon; a test keeps the two identical |
 
 ## Colours
 
