@@ -15,6 +15,7 @@ Standard library only: runs on a bare CI runner or a laptop next to `make k8s-fo
     chaos_check.py history-save 'pulsewatch:slo_error_ratio:5m' /tmp/slo.json
     chaos_check.py history-check /tmp/slo.json      # after restarting Prometheus
     chaos_check.py wait-heartbeat missing           # the sink's dead man's switch tripped
+    chaos_check.py wait-dashboard example degraded --down us-sim --regions 2
 
 history-save waits until the series has a few samples, then records how many each series
 has in the last --window at that moment. history-check first waits until it is talking to
@@ -22,8 +23,13 @@ a Prometheus that started after that moment (so a stale port-forward to the old 
 pass it), then asks the same question about the same moment and fails unless every count
 is still there: with an emptyDir the TSDB is gone after a restart and the answer is empty.
 
-PROMETHEUS_URL (default http://localhost:9090), ALERTMANAGER_URL (http://localhost:9093) and
-SINK_URL (http://localhost:9095) point at the port-forwarded services. `--timeout` goes
+wait-dashboard asks the dashboard (GET /api/status) for one target's card: its colour
+(up, degraded, down), and optionally exactly which regions see it down and how many
+regions report it.
+
+PROMETHEUS_URL (default http://localhost:9090), ALERTMANAGER_URL (http://localhost:9093),
+SINK_URL (http://localhost:9095) and DASHBOARD_URL (http://localhost:8090) point at the
+port-forwarded services. `--timeout` goes
 before the command. Exit status 0 = the check holds, 1 = it doesn't.
 """
 
@@ -180,6 +186,26 @@ def heartbeat(sink_url: str) -> dict[str, Any]:
     return body
 
 
+def dashboard_card(status: Any, target: str) -> dict[str, Any] | None:
+    """One target's card from the dashboard's GET /api/status, or None if it has none."""
+    if not isinstance(status, dict):
+        raise RuntimeError(f"dashboard: expected an object, got {status!r:.200}")
+    cards = _list_of_dicts(status.get("targets"), "dashboard targets")
+    return next((c for c in cards if c.get("name") == target), None)
+
+
+def card_matches(
+    card: dict[str, Any] | None, state: str, down: list[str] | None, regions: int | None
+) -> bool:
+    """`down`: the exact set of regions that see the target down (None = don't check)."""
+    if card is None or card.get("state") != state:
+        return False
+    seen = _list_of_dicts(card.get("regions"), "dashboard regions")
+    if regions is not None and len(seen) != regions:
+        return False
+    return down is None or {r.get("region") for r in seen if not r.get("up")} == set(down)
+
+
 def _list_of_dicts(value: Any, source: str) -> list[dict[str, Any]]:
     """Checks the shape at runtime (a cast would only silence mypy), so an unexpected
     response fails here with a clear message instead of later with a KeyError."""
@@ -236,11 +262,17 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("file")
     s = sub.add_parser("wait-heartbeat")
     s.add_argument("state", choices=["ok", "missing", "waiting"])
+    s = sub.add_parser("wait-dashboard")
+    s.add_argument("target")
+    s.add_argument("state", choices=["up", "degraded", "down"])
+    s.add_argument("--down", nargs="*", metavar="REGION", help="exactly these regions down")
+    s.add_argument("--regions", type=int, help="number of regions reporting the target")
     args = p.parse_args(argv)
 
     prom = os.environ.get("PROMETHEUS_URL", "http://localhost:9090").rstrip("/")
     sink_url = os.environ.get("SINK_URL", "http://localhost:9095").rstrip("/")
     am_url = os.environ.get("ALERTMANAGER_URL", "http://localhost:9093").rstrip("/")
+    dash_url = os.environ.get("DASHBOARD_URL", "http://localhost:8090").rstrip("/")
     labels = parse_labels(getattr(args, "labels", []))
 
     if args.cmd == "wait-alert":
@@ -291,6 +323,17 @@ def main(argv: list[str] | None = None) -> int:
 
         ok = wait(check_heartbeat, args.timeout)
         print(f"{'ok' if ok else 'TIMEOUT'}: heartbeat {last or '?'} (want {args.state})")
+        return 0 if ok else 1
+    if args.cmd == "wait-dashboard":
+        card: list[dict[str, Any] | None] = [None]
+
+        def check_card() -> bool:
+            card[0] = dashboard_card(_get_json(f"{dash_url}/api/status"), args.target)
+            return card_matches(card[0], args.state, args.down, args.regions)
+
+        ok = wait(check_card, args.timeout)
+        want = f"{args.state} down={args.down} regions={args.regions}"
+        print(f"{'ok' if ok else 'TIMEOUT'}: dashboard {args.target} = {card[0]} (want {want})")
         return 0 if ok else 1
     if args.cmd == "history-save":
         q = history_query(args.promql, args.window)

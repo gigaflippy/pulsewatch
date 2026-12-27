@@ -8,6 +8,9 @@ from pulsewatch.config import Target
 from pulsewatch.probe import ProbeResult
 
 LATENCY_BUCKETS = (0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
+# Error reasons are short ("ConnectError: Connection refused"); a cap keeps a freak one
+# from bloating every scrape.
+MAX_ERROR_LABEL = 200
 
 
 class Metrics:
@@ -39,6 +42,15 @@ class Metrics:
             labels,
             registry=self.registry,
         )
+        # The dashboard's "last error" (D-006 step 2). The reason is a label, so this
+        # holds at most one series per (target, region): a new reason replaces the old one.
+        self.last_error = Gauge(
+            "pulsewatch_last_error_timestamp_seconds",
+            "Unix time of the last failed probe; the error label says why",
+            (*labels, "error"),
+            registry=self.registry,
+        )
+        self._last_error_reason: dict[tuple[str, str], str] = {}
 
     def register_targets(self, targets: list[Target], region: str) -> None:
         """Export each target's SLO objective and start its probe counters at zero.
@@ -56,3 +68,14 @@ class Metrics:
         self.probes.labels(r.target, r.region, "up" if r.up else "down").inc()
         if r.latency_ms is not None:
             self.latency.labels(r.target, r.region).observe(r.latency_ms / 1000)
+        if not r.up:
+            self._record_error(r)
+
+    def _record_error(self, r: ProbeResult) -> None:
+        key = (r.target, r.region)
+        reason = (r.error or "down")[:MAX_ERROR_LABEL]
+        previous = self._last_error_reason.get(key)
+        if previous is not None and previous != reason:
+            self.last_error.remove(r.target, r.region, previous)
+        self._last_error_reason[key] = reason
+        self.last_error.labels(r.target, r.region, reason).set(r.timestamp.timestamp())
