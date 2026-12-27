@@ -27,11 +27,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+from urllib.parse import quote, urlencode
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_serializer
@@ -70,6 +71,32 @@ SERIES_POINTS = 40
 # Always firing on purpose (the heartbeat of the alerting path): not something to show.
 HIDDEN_ALERTS = frozenset({"Watchdog"})
 DEFAULT_GRAFANA_URL = "http://localhost:3000"
+# The agent API for the "probe results" link in the details panel: an address for the
+# viewer's browser (compose and `make k8s-forward` both publish one agent's API on :8000).
+DEFAULT_API_URL = "http://localhost:8000"
+GRAFANA_DASHBOARD_UID = "pulsewatch-overview"  # deploy/grafana/dashboards/pulsewatch.json
+
+# The details panel (D-006 step 2): the ranges a viewer can pick. 7 days fits inside
+# Prometheus' 8-day retention.
+Range = Literal["1h", "24h", "7d"]
+RANGES: dict[str, timedelta] = {
+    "1h": timedelta(hours=1),
+    "24h": timedelta(hours=24),
+    "7d": timedelta(days=7),
+}
+# Per (target, region) over the range; {sel} is the target's label matcher, {r} the range.
+Q_RANGE_UPTIME = "avg_over_time(pulsewatch_up{sel}[{r}])"
+Q_RANGE_LATENCY = (
+    "sum by (target, region) (rate(pulsewatch_probe_latency_seconds_sum{sel}[{r}]))"
+    " / sum by (target, region) (rate(pulsewatch_probe_latency_seconds_count{sel}[{r}]))"
+)
+Q_RANGE_P95 = (
+    "histogram_quantile(0.95, sum by (le, target, region)"
+    " (rate(pulsewatch_probe_latency_seconds_bucket{sel}[{r}])))"
+)
+Q_RANGE_CHECKS = "sum by (target, region) (increase(pulsewatch_probes_total{sel}[{r}]))"
+Q_RANGE_FAILED = "sum by (target, region) (increase(pulsewatch_probes_total{sel_down}[{r}]))"
+Q_LAST_ERROR = "pulsewatch_last_error_timestamp_seconds{sel}"
 
 # The built frontend, shipped inside the package (the image's frontend build stage puts it
 # there; locally, `npm run build` in frontend/ does).
@@ -217,6 +244,52 @@ class DashboardStatus(BaseModel):
         return _iso(v)
 
 
+class LastError(BaseModel):
+    message: str = Field(examples=["ConnectError: Connection refused"])
+    at: datetime = Field(json_schema_extra={"format": "date-time"})
+
+    @field_serializer("at")
+    def _at(self, v: datetime) -> str:
+        return v.isoformat()
+
+
+class RegionDetails(BaseModel):
+    """One region's view of one target over the selected range."""
+
+    region: str = Field(examples=["eu-sim"])
+    uptime_percent: float | None = Field(
+        description="Share of scrapes that saw the target up, to 3 decimals.", examples=[99.861]
+    )
+    latency_ms: float | None = Field(description="Mean round-trip time.", examples=[120.4])
+    p95_ms: float | None = Field(description="95th percentile latency.", examples=[410.0])
+    checks: int | None = Field(description="Probes run (Prometheus' estimate).", examples=[1440])
+    failed: int | None = Field(description="Probes that failed.", examples=[2])
+    last_error: LastError | None = Field(
+        description="The last failed probe this agent has seen since it started; null if none."
+    )
+
+
+class TargetDetails(BaseModel):
+    """The details panel of one target (D-006 step 2)."""
+
+    name: str = Field(examples=["example"])
+    range: Range
+    range_seconds: int = Field(examples=[86400])
+    generated_at: datetime = Field(json_schema_extra={"format": "date-time"})
+    regions: list[RegionDetails]
+    grafana_url: str | None = Field(
+        description="Grafana's overview dashboard for this target and range; null when "
+        "the dashboard has no Grafana link."
+    )
+    api_url: str | None = Field(
+        description="This target's recent probe results in the agent API (one region)."
+    )
+
+    @field_serializer("generated_at")
+    def _generated(self, v: datetime) -> str:
+        return v.isoformat()
+
+
 # --- The status rules (pure functions) ----------------------------------------------------
 
 Key = tuple[str, str]  # (target, region)
@@ -359,6 +432,84 @@ def build_status(
     )
 
 
+def label_matcher(**labels: str) -> str:
+    """A PromQL label selector with every value escaped: {target="a\\"b"}."""
+    parts = []
+    for k, v in labels.items():
+        escaped = v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+        parts.append(f'{k}="{escaped}"')
+    return "{" + ", ".join(parts) + "}"
+
+
+def range_query(template: str, name: str, range_: str) -> str:
+    return (
+        template.replace("{sel_down}", label_matcher(target=name, result="down"))
+        .replace("{sel}", label_matcher(target=name))
+        .replace("{r}", range_)
+    )
+
+
+def grafana_link(base: str | None, name: str, range_: str) -> str | None:
+    if not base:
+        return None
+    query = urlencode({"var-target": name, "from": f"now-{range_}", "to": "now"})
+    return f"{base.rstrip('/')}/d/{GRAFANA_DASHBOARD_UID}/?{query}"
+
+
+def api_link(base: str | None, name: str) -> str | None:
+    return f"{base.rstrip('/')}/targets/{quote(name, safe='')}/results" if base else None
+
+
+def _count(v: float | None) -> int | None:
+    return None if v is None else round(v)
+
+
+@dataclass(frozen=True)
+class RangeSnapshot:
+    """What Prometheus said about one target over one range, by region."""
+
+    regions: list[str]
+    uptime: dict[str, float | None] = field(default_factory=dict)
+    latency_s: dict[str, float | None] = field(default_factory=dict)
+    p95_s: dict[str, float | None] = field(default_factory=dict)
+    checks: dict[str, float | None] = field(default_factory=dict)
+    failed: dict[str, float | None] = field(default_factory=dict)
+    last_error: dict[str, LastError] = field(default_factory=dict)
+
+
+def build_details(
+    name: str,
+    range_: Range,
+    snap: RangeSnapshot,
+    now: datetime,
+    grafana_url: str | None = None,
+    api_url: str | None = None,
+) -> TargetDetails:
+    regions = []
+    for region in snap.regions:
+        uptime = snap.uptime.get(region)
+        regions.append(
+            RegionDetails(
+                region=region,
+                uptime_percent=None if uptime is None else round(100 * uptime, 3),
+                latency_ms=_ms(snap.latency_s.get(region)),
+                p95_ms=_ms(snap.p95_s.get(region)),
+                checks=_count(snap.checks.get(region)),
+                failed=_count(snap.failed.get(region)),
+                last_error=snap.last_error.get(region),
+            )
+        )
+    return TargetDetails(
+        name=name,
+        range=range_,
+        range_seconds=int(RANGES[range_].total_seconds()),
+        generated_at=now,
+        regions=regions,
+        grafana_url=grafana_link(grafana_url, name, range_),
+        api_url=api_link(api_url, name),
+    )
+
+
 # --- Prometheus -----------------------------------------------------------------------------
 
 
@@ -396,12 +547,48 @@ class Prometheus:
         data = body.get("data")
         return data if isinstance(data, dict) else {}
 
+    async def vector(self, expr: str) -> list[tuple[dict[str, str], float | None]]:
+        """An instant query: (labels, value) per series."""
+        result = await self._get("/api/v1/query", {"query": expr})
+        return [(s["metric"], _number(s["value"][1])) for s in result]
+
     async def query(self, expr: str) -> dict[Key, float | None]:
         out: dict[Key, float | None] = {}
-        for series in await self._get("/api/v1/query", {"query": expr}):
-            if (k := _key(series["metric"])) is not None:
-                out[k] = _number(series["value"][1])
+        for metric, value in await self.vector(expr):
+            if (k := _key(metric)) is not None:
+                out[k] = value
         return out
+
+    async def by_region(self, template: str, name: str, range_: str) -> dict[str, float | None]:
+        values = await self.query(range_query(template, name, range_))
+        return {region: v for (target, region), v in values.items() if target == name}
+
+    async def last_errors(self, name: str) -> dict[str, LastError]:
+        out: dict[str, LastError] = {}
+        for metric, value in await self.vector(range_query(Q_LAST_ERROR, name, "")):
+            region, message = metric.get("region"), metric.get("error")
+            if region is None or message is None or value is None:
+                continue
+            at = datetime.fromtimestamp(value, UTC)
+            if region not in out or at > out[region].at:
+                out[region] = LastError(message=message, at=at)
+        return out
+
+    async def details(self, name: str, range_: str) -> RangeSnapshot | None:
+        """One target over one range; None when Prometheus has never heard of it."""
+        current = await self.query(f"pulsewatch_up{label_matcher(target=name)}")
+        regions = sorted(region for target, region in current if target == name)
+        if not regions:
+            return None
+        uptime, latency, p95, checks, failed, errors = await asyncio.gather(
+            self.by_region(Q_RANGE_UPTIME, name, range_),
+            self.by_region(Q_RANGE_LATENCY, name, range_),
+            self.by_region(Q_RANGE_P95, name, range_),
+            self.by_region(Q_RANGE_CHECKS, name, range_),
+            self.by_region(Q_RANGE_FAILED, name, range_),
+            self.last_errors(name),
+        )
+        return RangeSnapshot(regions, uptime, latency, p95, checks, failed, errors)
 
     async def history(
         self, expr: str, start: datetime, end: datetime, step: timedelta
@@ -484,6 +671,7 @@ def create_app(
     web_dir: Path = WEB_DIR,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     grafana_url: str | None = DEFAULT_GRAFANA_URL,
+    api_url: str | None = DEFAULT_API_URL,
 ) -> FastAPI:
     http = client or httpx.AsyncClient(timeout=QUERY_TIMEOUT)
     prometheus = Prometheus(prometheus_url, http)
@@ -514,6 +702,28 @@ def create_app(
             )
         return build_status(snap, now, grafana_url=grafana_url)
 
+    @app.get(
+        "/api/targets/{name}",
+        response_model=TargetDetails,
+        responses={404: {"description": "No region reports this target."}},
+    )
+    async def details(
+        name: str,
+        range_: Annotated[Range, Query(alias="range", description="1h, 24h or 7d.")] = "24h",
+    ) -> Any:
+        """One target's details over a range: per-region uptime, latency, checks, last error."""
+        now = clock()
+        try:
+            snap = await prometheus.details(name, range_)
+        except PrometheusError as e:
+            log.warning("prometheus at %s: %s", prometheus.base_url, e)
+            return JSONResponse(
+                status_code=503, content={"detail": f"Prometheus is unreachable: {e}"}
+            )
+        if snap is None:
+            raise HTTPException(status_code=404, detail=f"no region reports target '{name}'")
+        return build_details(name, range_, snap, now, grafana_url, api_url)
+
     @app.get("/favicon.svg", include_in_schema=False)
     def favicon() -> Response:
         return Response(_FAVICON, media_type="image/svg+xml")
@@ -540,8 +750,11 @@ def run() -> None:
     # Where the "Open Grafana" link points: an address for the viewer's browser, not for
     # this service (compose and `make k8s-forward` both publish Grafana on :3000).
     grafana = os.environ.get("DASHBOARD_GRAFANA_URL", DEFAULT_GRAFANA_URL) or None
+    # Where the details panel's "probe results" link points (empty hides it).
+    api = os.environ.get("DASHBOARD_API_URL", DEFAULT_API_URL) or None
     log.info("dashboard on %s:%d, reading Prometheus at %s", host, port, url)
-    uvicorn.run(create_app(url, grafana_url=grafana), host=host, port=port, log_level="warning")
+    app = create_app(url, grafana_url=grafana, api_url=api)
+    uvicorn.run(app, host=host, port=port, log_level="warning")
 
 
 if __name__ == "__main__":

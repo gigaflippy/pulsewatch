@@ -522,7 +522,9 @@ def test_run_reads_the_grafana_link(monkeypatch, env, expected):
     else:
         monkeypatch.setenv("DASHBOARD_GRAFANA_URL", env)
     seen: dict = {}
-    monkeypatch.setattr(dash, "create_app", lambda url, grafana_url: seen.update(g=grafana_url))
+    monkeypatch.setattr(
+        dash, "create_app", lambda url, grafana_url, api_url: seen.update(g=grafana_url)
+    )
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     dash.run()
     assert seen["g"] == expected
@@ -684,3 +686,169 @@ def test_ci_and_dependabot_cover_the_frontend():
 def test_favicon_is_the_brand_one():
     brand = (ROOT / "docs" / "brand" / "favicon.svg").read_bytes()
     assert brand == dash._FAVICON
+
+
+# --- the details panel (D-006 step 2) -------------------------------------------------------
+
+EU = {"target": "example", "region": "eu-sim"}
+US = {"target": "example", "region": "us-sim"}
+
+
+def detail_responses(
+    range_: str = "24h", name: str = "example"
+) -> dict[str, dict | httpx.Response]:
+    def q(template: str) -> str:
+        return dash.range_query(template, name, range_)
+
+    return {
+        f'pulsewatch_up{{target="{name}"}}': vector(
+            (EU, "1"), (US, "0"), ({**EU, "target": "other"}, "1")
+        ),
+        q(dash.Q_RANGE_UPTIME): vector((EU, "0.9986111"), (US, "0.5")),
+        q(dash.Q_RANGE_LATENCY): vector((EU, "0.1204"), (US, "NaN")),
+        q(dash.Q_RANGE_P95): vector((EU, "0.41")),
+        q(dash.Q_RANGE_CHECKS): vector((EU, "1440.4"), (US, "1439.6")),
+        q(dash.Q_RANGE_FAILED): vector((EU, "2"), (US, "720")),
+        q(dash.Q_LAST_ERROR): vector(
+            ({**US, "error": "old reason"}, "1798290000"),
+            ({**US, "error": "ConnectError: Connection refused"}, "1798293600"),
+            ({**US, "error": "older reason"}, "1798280000"),
+            ({**EU, "error": "unexpected status 503"}, "1798200000"),
+            (US, "1798299999"),  # no error label: skipped
+        ),
+    }
+
+
+def test_label_matcher_escapes_values():
+    assert dash.label_matcher(target="a") == '{target="a"}'
+    assert dash.label_matcher(target='a"b\\c\nd', result="down") == (
+        '{target="a\\"b\\\\c\\nd", result="down"}'
+    )
+    assert dash.range_query(dash.Q_RANGE_FAILED, "x", "1h") == (
+        'sum by (target, region) (increase(pulsewatch_probes_total{target="x", result="down"}[1h]))'
+    )
+
+
+def test_links():
+    assert dash.grafana_link(None, "a", "1h") is None
+    assert dash.grafana_link("http://g:3000/", "a b", "7d") == (
+        "http://g:3000/d/pulsewatch-overview/?var-target=a+b&from=now-7d&to=now"
+    )
+    assert dash.api_link("", "a") is None
+    assert dash.api_link("http://localhost:8000/", "a/b") == (
+        "http://localhost:8000/targets/a%2Fb/results"
+    )
+
+
+async def test_details_reads_every_query():
+    prom = dash.Prometheus("http://prom:9090", fake_prometheus(detail_responses()))
+    snap = await prom.details("example", "24h")
+    assert snap is not None
+    assert snap.regions == ["eu-sim", "us-sim"]
+    assert snap.latency_s == {"eu-sim": 0.1204, "us-sim": None}
+    assert snap.last_error["us-sim"].message == "ConnectError: Connection refused"
+    assert snap.last_error["us-sim"].at == datetime.fromtimestamp(1798293600, UTC)
+    assert snap.last_error["eu-sim"].message == "unexpected status 503"
+
+
+async def test_details_unknown_target():
+    responses: dict[str, dict | httpx.Response] = {'pulsewatch_up{target="nope"}': vector()}
+    prom = dash.Prometheus("http://prom:9090", fake_prometheus(responses))
+    assert await prom.details("nope", "1h") is None
+
+
+def test_build_details():
+    snap = dash.RangeSnapshot(
+        regions=["eu-sim", "us-sim"],
+        uptime={"eu-sim": 0.9986111, "us-sim": None},
+        latency_s={"eu-sim": 0.1204},
+        checks={"eu-sim": 1440.4},
+        failed={"eu-sim": 2.0},
+    )
+    d = dash.build_details("example", "1h", snap, NOW, "http://g:3000", "http://a:8000")
+    eu, us = d.regions
+    assert (eu.uptime_percent, eu.latency_ms, eu.p95_ms, eu.checks, eu.failed) == (
+        99.861,
+        120.4,
+        None,
+        1440,
+        2,
+    )
+    assert (us.uptime_percent, us.checks, us.last_error) == (None, None, None)
+    assert d.range_seconds == 3600
+    assert (
+        d.grafana_url
+        == "http://g:3000/d/pulsewatch-overview/?var-target=example&from=now-1h&to=now"
+    )
+    assert d.api_url == "http://a:8000/targets/example/results"
+
+
+def details_client(responses, web_dir: Path) -> TestClient:
+    return TestClient(
+        create_app("http://prom:9090", fake_prometheus(responses), web_dir, clock=lambda: NOW)
+    )
+
+
+def test_details_endpoint(web):
+    with details_client(detail_responses("7d"), web) as c:
+        r = c.get("/api/targets/example?range=7d")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["name"] == "example" and body["range"] == "7d" and body["range_seconds"] == 604800
+    assert body["generated_at"] == "2026-12-26T15:00:00+00:00"
+    eu, us = body["regions"]
+    assert eu == {
+        "region": "eu-sim",
+        "uptime_percent": 99.861,
+        "latency_ms": 120.4,
+        "p95_ms": 410.0,
+        "checks": 1440,
+        "failed": 2,
+        "last_error": {"message": "unexpected status 503", "at": "2026-12-25T12:00:00+00:00"},
+    }
+    assert us["latency_ms"] is None and us["failed"] == 720
+    assert us["last_error"]["message"] == "ConnectError: Connection refused"
+    assert body["grafana_url"].endswith("var-target=example&from=now-7d&to=now")
+    assert body["api_url"] == "http://localhost:8000/targets/example/results"
+    assert "default-src 'self'" in r.headers["content-security-policy"]
+
+
+def test_details_defaults_to_24h(web):
+    with details_client(detail_responses("24h"), web) as c:
+        assert c.get("/api/targets/example").json()["range"] == "24h"
+
+
+def test_details_404_and_bad_range(web):
+    responses: dict[str, dict | httpx.Response] = {'pulsewatch_up{target="nope"}': vector()}
+    with details_client(responses, web) as c:
+        missing = c.get("/api/targets/nope")
+        bad = c.get("/api/targets/nope?range=30d")
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "no region reports target 'nope'"
+    assert bad.status_code == 422
+
+
+def test_details_503_when_prometheus_fails(web, caplog):
+    responses = {'pulsewatch_up{target="example"}': httpx.Response(503, text="down")}
+    with details_client(responses, web) as c, caplog.at_level("WARNING", "pulsewatch.dashboard"):
+        r = c.get("/api/targets/example")
+    assert r.status_code == 503
+    assert r.json()["detail"].startswith("Prometheus is unreachable: ")
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [(None, "http://localhost:8000"), ("http://api.lan:8000", "http://api.lan:8000"), ("", None)],
+)
+def test_run_reads_the_api_link(monkeypatch, env, expected):
+    if env is None:
+        monkeypatch.delenv("DASHBOARD_API_URL", raising=False)
+    else:
+        monkeypatch.setenv("DASHBOARD_API_URL", env)
+    seen: dict = {}
+    monkeypatch.setattr(
+        dash, "create_app", lambda url, grafana_url, api_url: seen.update(a=api_url)
+    )
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    dash.run()
+    assert seen["a"] == expected
