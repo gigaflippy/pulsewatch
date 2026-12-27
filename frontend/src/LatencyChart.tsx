@@ -36,12 +36,13 @@ interface Props {
 }
 
 /** The small live chart on a tile: last ~10 minutes, one line per region. Decorative for
- * screen readers: the legend and the sentence carry the same facts in words. */
+ * screen readers: the legend and the sentence carry the same facts in words. Only phrasing
+ * elements (span, svg), because it sits inside the tile's button. */
 export function LatencyChart({ regions, emptyLabel }: Props) {
   const all = regions.flatMap((r) => r.latency_series.filter((v): v is number => v !== null));
   const max = all.length ? Math.max(...all) * 1.15 : 0;
   return (
-    <div className="chart">
+    <span className="chart">
       <svg viewBox={`0 0 ${CHART_W} ${CHART_H}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
         <line className="chart__base" x1="0" x2={CHART_W} y1={CHART_H - PAD} y2={CHART_H - PAD} />
         {regions.map((r, i) => (
@@ -53,7 +54,7 @@ export function LatencyChart({ regions, emptyLabel }: Props) {
           />
         ))}
       </svg>
-      {emptyLabel && <p className="chart__empty">{emptyLabel}</p>}
-    </div>
+      {emptyLabel && <span className="chart__empty">{emptyLabel}</span>}
+    </span>
   );
 }

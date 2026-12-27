@@ -42,6 +42,11 @@ async function poll() {
 
 const clockOptions = { locale: "en-GB", timeZone: "UTC" };
 
+/** The tiles: buttons named "<target>: <state>. <sentence>". */
+function findTiles() {
+  return screen.findAllByRole("button", { name: /^[^:]+: (OK|Slow|Partial|Down)\./ });
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.stubGlobal("fetch", fetchMock);
@@ -59,7 +64,8 @@ afterEach(() => {
 it("shows the NOC wall: header, summary, numbers, tiles, alerts and events", async () => {
   respond(200, STATUS);
   render(<App clockOptions={clockOptions} />);
-  const tiles = await screen.findAllByRole("article");
+  const tiles = await findTiles();
+  expect(tiles.every((t) => t.getAttribute("aria-expanded") === "false")).toBe(true);
   expect(tiles.map((c) => c.getAttribute("aria-label"))).toEqual([
     "blackhole: Down. Down in every region for 29 min",
     "example: OK. Up in every region, 120 ms",
@@ -107,7 +113,7 @@ it("shows the NOC wall: header, summary, numbers, tiles, alerts and events", asy
 it("polls every few seconds; a state change glows once and lands in the feed", async () => {
   respond(200, STATUS);
   render(<App clockOptions={clockOptions} />);
-  await screen.findAllByRole("article");
+  await findTiles();
   const recovered: DashboardStatus = {
     ...STATUS,
     generated_at: "2026-12-26T15:00:20Z",
@@ -123,9 +129,9 @@ it("polls every few seconds; a state change glows once and lands in the feed", a
   respond(200, recovered);
   await poll();
   expect(fetchMock).toHaveBeenCalledTimes(2);
-  const blackhole = screen.getByRole("article", { name: /^blackhole: OK/ });
+  const blackhole = screen.getByRole("button", { name: /^blackhole: OK/ });
   expect(blackhole.className).toContain("tile--changed");
-  expect(screen.getByRole("article", { name: /^example: OK/ }).className).not.toContain("tile--changed");
+  expect(screen.getByRole("button", { name: /^example: OK/ }).className).not.toContain("tile--changed");
   expect(screen.getByRole("region", { name: "Summary" }).textContent).toContain("All 2 sites are up");
   const rows = within(screen.getByRole("log")).getAllByRole("listitem").map((li) => li.textContent);
   expect(rows).toContain("15:00:20okblackhole: Up in every region, 50 ms");
@@ -139,7 +145,7 @@ it("polls every few seconds; a state change glows once and lands in the feed", a
 it("pauses and resumes everything that updates on its own", async () => {
   respond(200, STATUS);
   render(<App clockOptions={clockOptions} />);
-  await screen.findAllByRole("article");
+  await findTiles();
   fireEvent.click(screen.getByRole("button", { name: "Pause updates" }));
   expect(screen.getByText("Paused")).toBeTruthy();
   const clockText = document.querySelector(".now")?.textContent;
@@ -158,7 +164,7 @@ it("starts paused with prefers-reduced-motion", async () => {
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(prefers-reduced-motion: reduce)" }));
   respond(200, STATUS);
   render(<App clockOptions={clockOptions} />);
-  await screen.findAllByRole("article");
+  await findTiles();
   expect(screen.getByRole("button", { name: "Resume live" })).toBeTruthy();
   await poll();
   expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -167,7 +173,7 @@ it("starts paused with prefers-reduced-motion", async () => {
 it("is dark by default; the light theme is remembered", async () => {
   respond(200, STATUS);
   const { unmount } = render(<App clockOptions={clockOptions} />);
-  await screen.findAllByRole("article");
+  await findTiles();
   expect(document.documentElement.dataset.theme).toBe("dark");
   const mark = () => document.querySelector(".brand__mark")?.getAttribute("src");
   const darkMark = mark();
@@ -178,7 +184,7 @@ it("is dark by default; the light theme is remembered", async () => {
   unmount();
   respond(200, STATUS);
   render(<App clockOptions={clockOptions} />);
-  await screen.findAllByRole("article");
+  await findTiles();
   expect(document.documentElement.dataset.theme).toBe("light");
   expect(screen.getByRole("button", { name: "Dark theme" })).toBeTruthy();
 });
@@ -195,7 +201,7 @@ it("still switches theme when browser storage throws", async () => {
   vi.stubGlobal("localStorage", broken);
   respond(200, STATUS);
   render(<App clockOptions={clockOptions} />);
-  await screen.findAllByRole("article");
+  await findTiles();
   fireEvent.click(screen.getByRole("button", { name: "Light theme" }));
   expect(document.documentElement.dataset.theme).toBe("light");
 });
@@ -203,7 +209,7 @@ it("still switches theme when browser storage throws", async () => {
 it("explains an error and keeps the last data, dimmed", async () => {
   respond(200, STATUS);
   render(<App clockOptions={clockOptions} />);
-  await screen.findAllByRole("article");
+  await findTiles();
   respond(503, { detail: "Prometheus is unreachable: ConnectError" });
   await poll();
   expect(screen.getByRole("alert").textContent).toBe(

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import markDark from "../../docs/brand/pulsewatch-mark-dark.svg";
 import markLight from "../../docs/brand/pulsewatch-mark.svg";
-import { type DashboardStatus, fetchStatus, STATUS_URL } from "./api";
+import { type DashboardStatus, fetchStatus, type Range, STATUS_URL } from "./api";
+import { Details } from "./Details";
 import { type Clock, formatDate, formatSeconds } from "./describe";
 import { diffEvents, type FeedEvent, mergeFeed } from "./events";
 import { Alerts, Banner, Events, Numbers } from "./Panels";
@@ -47,6 +48,10 @@ export function App({ clockOptions }: Props) {
   const [live, setLive] = useState(() => !prefersReducedMotion());
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const [now, setNow] = useState(() => new Date());
+  // The target whose details are open (one at a time), and the range they cover; the
+  // range stays when another target is opened.
+  const [selected, setSelected] = useState<string | null>(null);
+  const [range, setRange] = useState<Range>("24h");
   const last = useRef<DashboardStatus | null>(null);
 
   const clock: Clock = { now: status ? new Date(status.generated_at) : now, ...clockOptions };
@@ -100,7 +105,20 @@ export function App({ clockOptions }: Props) {
     setTheme(next);
   };
 
+  const toggleDetails = (name: string) => setSelected((current) => (current === name ? null : name));
+
+  // Closing hands focus back to the tile that opened the panel.
+  const closeDetails = () => {
+    const name = selected;
+    setSelected(null);
+    const tiles = document.querySelectorAll<HTMLButtonElement>("button.tile");
+    Array.from(tiles)
+      .find((b) => b.dataset.target === name)
+      ?.focus();
+  };
+
   const nowIso = now.toISOString();
+  const open = status?.targets.find((t) => t.name === selected);
   return (
     <div className="page">
       <header className="top">
@@ -164,11 +182,31 @@ export function App({ clockOptions }: Props) {
                   it (about 30 seconds), the targets appear here.
                 </p>
               ) : (
-                <div className="grid">
+                <ul className="grid">
                   {status.targets.map((t) => (
-                    <TargetTile key={t.name} target={t} lookbackHours={status.lookback_hours} clock={clock} />
+                    <li key={t.name}>
+                      <TargetTile
+                        target={t}
+                        lookbackHours={status.lookback_hours}
+                        clock={clock}
+                        selected={t.name === selected}
+                        onSelect={toggleDetails}
+                      />
+                    </li>
                   ))}
-                </div>
+                </ul>
+              )}
+              {open && (
+                <Details
+                  key={open.name}
+                  target={open}
+                  lookbackHours={status.lookback_hours}
+                  clock={clock}
+                  range={range}
+                  onRange={setRange}
+                  onClose={closeDetails}
+                  refresh={status.generated_at}
+                />
               )}
             </section>
             <aside className="side" aria-label="Alerts and events">
@@ -182,7 +220,7 @@ export function App({ clockOptions }: Props) {
       <footer className="foot">
         <p>
           Green: up in every region. Yellow: down in some regions, or slow (p95 over 2 s). Red: down in every
-          region. The same rules as the alerts.
+          region. The same rules as the alerts. Select a tile for its details.
         </p>
         <p>
           Raw data: <a href={STATUS_URL}>{STATUS_URL}</a>

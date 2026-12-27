@@ -45,11 +45,55 @@ export interface DashboardStatus {
   grafana_url: string | null;
 }
 
+// GET /api/targets/{name}?range=: the details panel (D-006 step 2).
+
+export const RANGES = ["1h", "24h", "7d"] as const;
+export type Range = (typeof RANGES)[number];
+
+export interface LastError {
+  message: string;
+  at: string;
+}
+
+export interface RegionDetails {
+  region: string;
+  /** Over the range, like everything below except last_error. */
+  uptime_percent: number | null;
+  latency_ms: number | null;
+  p95_ms: number | null;
+  checks: number | null;
+  failed: number | null;
+  /** The last failed probe this region's agent has seen since it started. */
+  last_error: LastError | null;
+}
+
+export interface TargetDetails {
+  name: string;
+  range: Range;
+  range_seconds: number;
+  generated_at: string;
+  regions: RegionDetails[];
+  grafana_url: string | null;
+  api_url: string | null;
+}
+
 export const STATUS_URL = "/api/status";
 
+export function detailsUrl(name: string, range: Range): string {
+  return `/api/targets/${encodeURIComponent(name)}?range=${range}`;
+}
+
 /** Fetches the status; throws an Error with the server's explanation when it fails. */
-export async function fetchStatus(signal?: AbortSignal): Promise<DashboardStatus> {
-  const resp = await fetch(STATUS_URL, { signal, headers: { Accept: "application/json" } });
+export function fetchStatus(signal?: AbortSignal): Promise<DashboardStatus> {
+  return getJson<DashboardStatus>(STATUS_URL, signal);
+}
+
+export function fetchDetails(name: string, range: Range, signal?: AbortSignal): Promise<TargetDetails> {
+  return getJson<TargetDetails>(detailsUrl(name, range), signal);
+}
+
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const resp = await fetch(url, { signal, headers: { Accept: "application/json" } });
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`;
     try {
@@ -60,5 +104,5 @@ export async function fetchStatus(signal?: AbortSignal): Promise<DashboardStatus
     }
     throw new Error(detail);
   }
-  return (await resp.json()) as DashboardStatus;
+  return (await resp.json()) as T;
 }

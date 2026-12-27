@@ -77,6 +77,7 @@ describe.each([
     expect(c("muted", "card")).toBeGreaterThanOrEqual(4.5);
     expect(c("signal", "bg"), "links").toBeGreaterThanOrEqual(4.5);
     expect(c("error", "card"), "error notice").toBeGreaterThanOrEqual(4.5);
+    expect(c("card", "signal"), "selected range button").toBeGreaterThanOrEqual(4.5);
   });
 
   it("status words meet 4.5:1 on their badge and card, indicators 3:1", () => {

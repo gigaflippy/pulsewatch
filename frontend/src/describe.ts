@@ -1,6 +1,6 @@
 // The plain words on the page, built from the structured status: each tile's sentence,
 // the summary banner, the big numbers and the live events.
-import type { ActiveAlert, DashboardStatus, State, TargetStatus } from "./api";
+import type { ActiveAlert, DashboardStatus, Range, RegionStatus, State, TargetStatus } from "./api";
 
 export interface Clock {
   now: Date;
@@ -186,4 +186,42 @@ export function formatDate(iso: string, clock: Clock): string {
     day: "numeric",
     month: "short",
   });
+}
+
+// --- the details panel (step 2) ---------------------------------------------------------
+
+export const RANGE_LABEL: Record<Range, string> = { "1h": "1 hour", "24h": "24 hours", "7d": "7 days" };
+export const RANGE_SHORT: Record<Range, string> = { "1h": "1 h", "24h": "24 h", "7d": "7 d" };
+
+/** One region's colour: the tile rule for a single region. */
+export function regionState(r: RegionStatus): State {
+  if (!r.up) return "down";
+  return r.slow ? "degraded" : "up";
+}
+
+export function regionLabel(r: RegionStatus): string {
+  return { up: "OK", degraded: "Slow", down: "Down" }[regionState(r)];
+}
+
+/** "Up for 2 h 5 min", "Down for 29 min", "Up for over 24 hours". */
+export function regionSentence(r: RegionStatus, lookbackHours: number, clock: Clock): string {
+  return `${r.up ? "Up" : "Down"}${lasting(r.since, lookbackHours, clock)}`;
+}
+
+/** "14:02, 29 min ago"; "25 Dec, 14:02, 1 h ago" on another day. */
+export function formatAgo(iso: string, clock: Clock): string {
+  const ago = formatDuration(clock.now.getTime() - new Date(iso).getTime());
+  return `${formatTime(iso, clock)}, ${ago === "under 1 min" ? "just now" : `${ago} ago`}`;
+}
+
+/** "1,440 (2 failed)", "1,440 (none failed)". */
+export function formatChecks(checks: number | null, failed: number | null): string {
+  if (checks === null) return "–";
+  const total = checks.toLocaleString("en-US");
+  if (failed === null) return total;
+  return `${total} (${failed === 0 ? "none" : failed.toLocaleString("en-US")} failed)`;
+}
+
+export function formatPercent(value: number | null): string {
+  return value === null ? "–" : `${value.toFixed(3)}%`;
 }

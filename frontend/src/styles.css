@@ -341,18 +341,31 @@ p {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
   gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
+.grid > li {
+  display: flex;
+}
+
+/* A tile is a real button (it opens the details), styled as a card. */
 .tile {
   --state: var(--up);
   --tint: var(--up-tint);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  width: 100%;
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--card);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   transition:
     background-color 0.6s ease,
     border-color 0.6s ease,
@@ -377,12 +390,31 @@ p {
 
 .tile__name {
   font-size: 1.05rem;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
+.tile__sentence {
+  display: block;
+}
+
 .tile__uptime {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
   color: var(--muted);
   font-size: 0.85rem;
+}
+
+.tile__more {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+/* The tile whose details are open. */
+.tile--selected {
+  border-color: var(--signal);
+  box-shadow: inset 0 0 0 1px var(--signal);
 }
 
 .pill,
@@ -426,6 +458,7 @@ p {
 
 .chart {
   position: relative;
+  display: block;
   height: 64px;
 }
 
@@ -504,6 +537,165 @@ p {
 
 .legend__key--dotted {
   border-top: 2px dotted var(--muted);
+}
+
+/* --- details panel (D-006 step 2): opens under the grid ---------------------------- */
+
+.details {
+  --state: var(--up);
+  --tint: var(--up-tint);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 16px;
+  border: 1px solid var(--signal);
+  border-radius: 14px;
+  background: var(--card);
+  animation: fade-in 0.2s ease-out;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.details__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.details__title {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-family: "Space Grotesk", Inter, system-ui, sans-serif;
+  font-size: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.details__controls,
+.details__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.details__loading {
+  color: var(--muted);
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.segmented__option {
+  min-width: 52px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.segmented__option + .segmented__option {
+  border-left: 1px solid var(--border);
+}
+
+.segmented__option[aria-pressed="true"] {
+  background: var(--signal);
+  color: var(--card);
+}
+
+.segmented__option:focus-visible {
+  outline-offset: -3px;
+}
+
+.regions {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+}
+
+.region {
+  --state: var(--up);
+  --tint: var(--up-tint);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--state);
+  border-radius: 14px;
+  background: var(--bg);
+}
+
+.region__head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.region__name {
+  font-family: "Space Grotesk", Inter, system-ui, sans-serif;
+  font-size: 1rem;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.facts dd {
+  margin: 0;
+  text-align: right;
+}
+
+.region__error {
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.region__error-label {
+  display: block;
+  color: var(--muted);
+}
+
+.region__error code,
+.raw {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+.raw {
+  max-height: 360px;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  font-size: 12px;
 }
 
 .side {
@@ -623,6 +815,8 @@ p {
 .banner--degraded,
 .kpi--degraded,
 .tile--degraded,
+.details--degraded,
+.region--degraded,
 .alert--degraded,
 .tag--degraded {
   --state: var(--degraded);
@@ -632,6 +826,8 @@ p {
 .banner--down,
 .kpi--down,
 .tile--down,
+.details--down,
+.region--down,
 .alert--down,
 .tag--down {
   --state: var(--down);
