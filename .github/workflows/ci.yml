@@ -117,7 +117,7 @@ jobs:
           pip install -q --require-hashes --only-binary=:all: -r requirements.txt
           pip install -q --no-deps --no-build-isolation .
           pip check
-          python -c 'import pulsewatch.main, pulsewatch.alertsink, pulsewatch.dashboard'
+          python -c 'import pulsewatch.main, pulsewatch.alertsink, pulsewatch.alertcards, pulsewatch.dashboard'
       - name: Dev lockfile satisfies the package and its dev extra
         run: |
           python -m venv /tmp/dev && . /tmp/dev/bin/activate
@@ -312,6 +312,32 @@ jobs:
           for held in "TargetSlow ci-inhibited" "ErrorBudgetBurnSlow ci-inhibited" "ErrorBudgetBurnSlow ci-burn" "ProbeRegionMissing -"; do
             if seen warn $held; then echo "::error title=inhibition::$held was delivered"; exit 1; fi
           done
+      - name: Alert inbox (D-006 step 3) shows delivered and held-back alerts, as cards on :9095 too
+        run: |
+          inbox() { curl -fs localhost:8090/api/alerts | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          cards = {(c["receiver"], c["name"], c["target"], c["tone"]) for c in d["notifications"]}
+          held = {(h["name"], h["target"], tuple(h["by"])) for h in d["held_back"]}
+          ok = (
+              d["alertmanager_error"] is None and d["alert_sink_error"] is None
+              and d["heartbeat"]["state"] == "ok"
+              and ("page", "TargetDown", "ci-inhibited", "down") in cards
+              and ("warn", "TargetSlow", "ci-other", "degraded") in cards
+              and ("TargetSlow", "ci-inhibited", ("TargetDown",)) in held
+          )
+          print(json.dumps({"heartbeat": d["heartbeat"], "held_back": d["held_back"], "total": d["total"]}))
+          sys.exit(0 if ok else 1)'; }
+          for i in $(seq 1 20); do inbox && break; sleep 3; done
+          inbox || { echo "::error title=alert inbox::$(curl -s localhost:8090/api/alerts | head -c 3000)"; exit 1; }
+          # A browser gets the same cards from the sink itself; scripts still get JSON.
+          curl -fs -H 'Accept: text/html' localhost:9095/ > inbox.html
+          grep -q '<title>Alert inbox · Pulsewatch</title>' inbox.html
+          grep -q 'class="alert alert--down" aria-label="Page: TargetDown. ci"' inbox.html
+          grep -q 'Alerting path OK' inbox.html
+          curl -fsI -H 'Accept: text/html' localhost:9095/notifications | grep -qi '^content-type: text/html'
+          curl -fsI localhost:9095/notifications | grep -qi '^content-type: application/json'
+          curl -fs localhost:9095/inbox.css | grep -q 'alert--down'
       - name: A real outage pages end to end (probe -> rule -> Alertmanager -> sink)
         run: |
           # TargetDown needs 2m of down probes, then page group_wait (10s).
@@ -350,6 +376,7 @@ jobs:
           done
           curl -fs localhost:9095/notifications 2>&1 | annotate "alert sink inbox"
           curl -fs localhost:8090/api/status 2>&1 | annotate "dashboard status"
+          curl -fs localhost:8090/api/alerts 2>&1 | annotate "dashboard alert inbox"
       - run: docker compose down -v
         if: always()
 
@@ -454,6 +481,17 @@ jobs:
             curl -fs 'localhost:9095/notifications?receiver=page' | grep -q PulsewatchTestAlert && break; sleep 3
           done
           make alerts-inbox | grep 'page firing PulsewatchTestAlert alerts-test'
+      - name: The dashboard's alert inbox reads Alertmanager and the sink through the NetworkPolicy
+        run: |
+          inbox() { curl -fs localhost:8090/api/alerts | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          names = {c["name"] for c in d["notifications"]}
+          ok = d["alertmanager_error"] is None and d["alert_sink_error"] is None and "PulsewatchTestAlert" in names
+          print(d["alertmanager_error"], d["alert_sink_error"], sorted(names)); sys.exit(0 if ok else 1)'; }
+          for i in $(seq 1 20); do inbox && break; sleep 3; done
+          inbox || { echo "::error title=alert inbox (kind)::$(curl -s localhost:8090/api/alerts | head -c 3000)"; exit 1; }
+          curl -fs -H 'Accept: text/html' localhost:9095/ | grep -q 'PulsewatchTestAlert'
       - name: "NetworkPolicy: forbidden paths are blocked, and a control rule opens and closes one"
         run: make netpol-check
       - name: Telegram switches on from a local Secret and off again (fake token, nothing sent)

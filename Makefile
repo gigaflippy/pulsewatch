@@ -84,7 +84,7 @@ k8s-wait:
 k8s-forward:
 	@echo "Dashboard http://localhost:8090  API http://localhost:8000/docs  Prometheus http://localhost:9090"
 	@echo "Grafana http://localhost:3000  Alertmanager http://localhost:9093"
-	@echo "alert sink http://localhost:9095/notifications  (Ctrl-C to stop)"
+	@echo "alert inbox http://localhost:9095 (JSON: /notifications)  (Ctrl-C to stop)"
 	@trap 'kill 0' INT TERM; \
 	kubectl -n $(API_NS) port-forward svc/pulsewatch 8000:8000 & \
 	kubectl -n $(NS) port-forward svc/prometheus 9090:9090 & \

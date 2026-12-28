@@ -12,6 +12,10 @@ resolved (Prometheus stopped sending it), the sink logs an error and adds a firi
 heartbeat comes back. GET /heartbeat shows the current state. Heartbeats themselves are not
 kept in the inbox, so they can't push real alerts out of it.
 
+People get the inbox as readable alert cards (D-006 step 3): a browser that asks for HTML
+at / or /notifications gets pulsewatch.alertcards' page, the same cards the dashboard shows.
+Everything else, and ?format=json, still gets the JSON that scripts and CI read.
+
 Standard library only, so it runs from the Pulsewatch image with no extra dependencies.
 """
 
@@ -26,8 +30,11 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+
+from pulsewatch.alertcards import render_page
 
 log = logging.getLogger("pulsewatch.alertsink")
 
@@ -37,7 +44,32 @@ HEARTBEAT_RECEIVER = "heartbeat"
 DEADMAN_RECEIVER = "deadman"
 DEFAULT_HEARTBEAT_TIMEOUT = 300.0
 # GET paths, and receivers only the sink itself may write to.
-RESERVED = {"healthz", "notifications", DEADMAN_RECEIVER}
+RESERVED = {"healthz", "notifications", "favicon.svg", "inbox.css", DEADMAN_RECEIVER}
+
+_STATIC = files("pulsewatch").joinpath("static")
+ASSETS = {
+    "/favicon.svg": ("image/svg+xml", _STATIC.joinpath("favicon.svg").read_bytes()),
+    "/inbox.css": ("text/css; charset=utf-8", _STATIC.joinpath("inbox.css").read_bytes()),
+}
+# The page loads only its own stylesheet and icon: no script at all.
+HTML_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; "
+        "form-action 'none'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+def wants_html(accept: str | None, query: dict[str, list[str]]) -> bool:
+    """A browser asking for a page (Accept: text/html), unless ?format=json says otherwise.
+
+    curl, urllib and requests send */* or nothing, so scripts keep getting JSON.
+    """
+    if query.get("format", [""])[0] == "json":
+        return False
+    return "text/html" in (accept or "").lower()
 
 
 class Inbox:
@@ -193,22 +225,44 @@ def make_handler(inbox: Inbox, heartbeat: Heartbeat) -> type[BaseHTTPRequestHand
         server_version = "pulsewatch-alertsink"
 
         def _send(self, status: int, body: Any) -> None:
-            data = json.dumps(body).encode()
+            self._raw(status, "application/json", json.dumps(body).encode())
+
+        def _raw(
+            self, status: int, content_type: str, data: bytes, headers: dict[str, str] | None = None
+        ) -> None:
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
 
         def do_GET(self) -> None:  # noqa: N802 (http.server naming)
             url = urlsplit(self.path)
-            if url.path == "/healthz":
+            query = parse_qs(url.query)
+            receiver = query.get("receiver", [None])[0]
+            if url.path in ("/", "/notifications"):
+                if wants_html(self.headers.get("Accept"), query):
+                    page = render_page(inbox.list(receiver), heartbeat.status(), receiver)
+                    headers = {**HTML_HEADERS, "Vary": "Accept", "Cache-Control": "no-store"}
+                    self._raw(200, "text/html; charset=utf-8", page.encode(), headers)
+                elif url.path == "/notifications":
+                    self._raw(
+                        200,
+                        "application/json",
+                        json.dumps(inbox.list(receiver)).encode(),
+                        {"Vary": "Accept"},
+                    )
+                else:
+                    self._send(404, {"error": "not found"})
+            elif url.path == "/healthz":
                 self._send(200, {"status": "ok"})
-            elif url.path == "/notifications":
-                receiver = parse_qs(url.query).get("receiver", [None])[0]
-                self._send(200, inbox.list(receiver))
             elif url.path == f"/{HEARTBEAT_RECEIVER}":
                 self._send(200, heartbeat.status())
+            elif url.path in ASSETS:
+                content_type, data = ASSETS[url.path]
+                self._raw(200, content_type, data, {"Cache-Control": "max-age=3600"})
             else:
                 self._send(404, {"error": "not found"})
 

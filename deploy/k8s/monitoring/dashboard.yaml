@@ -37,6 +37,10 @@ spec:
               value: "1"
             - name: DASHBOARD_PROMETHEUS_URL
               value: http://prometheus:9090
+            - name: DASHBOARD_ALERTMANAGER_URL
+              value: http://alertmanager:9093
+            - name: DASHBOARD_ALERTSINK_URL
+              value: http://alert-sink:9095
           ports:
             - name: http
               containerPort: 8090

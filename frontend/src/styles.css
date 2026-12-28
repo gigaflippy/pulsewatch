@@ -768,6 +768,81 @@ p {
   gap: 6px;
 }
 
+/* An active alert Alertmanager holds back (inhibited or silenced): said in words. */
+.alert__held {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-style: italic;
+}
+
+/* --- the alert inbox (D-006 step 3), full width under the two columns ------------------ */
+
+.inbox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.inbox__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.inbox__head .panel__title {
+  margin-bottom: 0;
+}
+
+.inbox__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+/* 44 px touch targets for the two links. */
+.inbox__links a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+}
+
+.inbox__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+}
+
+.inbox .button {
+  align-self: flex-start;
+}
+
+.heartbeat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--state);
+  border-radius: 10px;
+  background: var(--tint);
+  font-weight: 600;
+}
+
+.heartbeat__dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--state);
+}
+
+.alert__summary {
+  overflow-wrap: anywhere;
+}
+
 .feed__row {
   display: grid;
   grid-template-columns: auto auto 1fr;
@@ -807,6 +882,14 @@ p {
 }
 
 /* State colours, last so they win over each element's default (green). */
+.alert--neutral,
+.heartbeat--neutral {
+  --state: var(--muted);
+  --tint: var(--card);
+}
+
+.alert--up,
+.heartbeat--up,
 .tag--up {
   --state: var(--up);
   --tint: var(--up-tint);
@@ -818,6 +901,7 @@ p {
 .details--degraded,
 .region--degraded,
 .alert--degraded,
+.heartbeat--degraded,
 .tag--degraded {
   --state: var(--degraded);
   --tint: var(--degraded-tint);
@@ -829,6 +913,7 @@ p {
 .details--down,
 .region--down,
 .alert--down,
+.heartbeat--down,
 .tag--down {
   --state: var(--down);
   --tint: var(--down-tint);

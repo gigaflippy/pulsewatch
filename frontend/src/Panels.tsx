@@ -1,4 +1,4 @@
-import type { ActiveAlert, DashboardStatus } from "./api";
+import type { ActiveAlert, DashboardStatus, HeldBack } from "./api";
 import {
   type Clock,
   formatDuration,
@@ -81,7 +81,14 @@ export function Numbers({ status }: { status: DashboardStatus }) {
   );
 }
 
-function AlertCard({ alert, clock }: { alert: ActiveAlert; clock: Clock }) {
+/** Alertmanager's note for a firing alert it doesn't send (same name, target and region). */
+export function heldBackFor(alert: ActiveAlert, heldBack: HeldBack[]): HeldBack | undefined {
+  return heldBack.find(
+    (h) => h.name === alert.name && (h.target ?? null) === alert.target && (h.region ?? null) === alert.region,
+  );
+}
+
+function AlertCard({ alert, clock, held }: { alert: ActiveAlert; clock: Clock; held?: HeldBack }) {
   const severity = alert.severity === "page" ? "down" : "degraded";
   const where = [alert.target, alert.region].filter(Boolean).join(" · ");
   return (
@@ -97,11 +104,21 @@ function AlertCard({ alert, clock }: { alert: ActiveAlert; clock: Clock }) {
           ? `since ${formatTime(alert.since, clock)} (${formatDuration(clock.now.getTime() - new Date(alert.since).getTime())})`
           : "start unknown"}
       </p>
+      {held && <p className="alert__held">{held.reason}</p>}
     </li>
   );
 }
 
-export function Alerts({ alerts, clock }: { alerts: ActiveAlert[]; clock: Clock }) {
+export function Alerts({
+  alerts,
+  clock,
+  heldBack = [],
+}: {
+  alerts: ActiveAlert[];
+  clock: Clock;
+  /** From the alert inbox: alerts Alertmanager holds back, so the card can say so. */
+  heldBack?: HeldBack[];
+}) {
   return (
     <section className="panel" aria-labelledby="alerts-title">
       <h2 id="alerts-title" className="panel__title">
@@ -112,7 +129,12 @@ export function Alerts({ alerts, clock }: { alerts: ActiveAlert[]; clock: Clock 
       ) : (
         <ul className="alerts">
           {alerts.map((a) => (
-            <AlertCard key={`${a.name}|${a.target ?? ""}|${a.region ?? ""}`} alert={a} clock={clock} />
+            <AlertCard
+              key={`${a.name}|${a.target ?? ""}|${a.region ?? ""}`}
+              alert={a}
+              clock={clock}
+              held={heldBackFor(a, heldBack)}
+            />
           ))}
         </ul>
       )}

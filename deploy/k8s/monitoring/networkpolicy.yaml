@@ -4,6 +4,8 @@
 #   grafana --9090--> prometheus --8000--> pulsewatch (any namespace)
 #   dashboard --9090--^
 #                     prometheus --9093--> alertmanager --9095--> alert-sink
+#   dashboard --9093-----------------------^                       ^
+#   dashboard --9095-----------------------------------------------'   (the alert inbox)
 #                     prometheus --443/6443--> Kubernetes API (pod discovery, private ranges)
 #                                          alertmanager --443--> public internet (Telegram)
 #
@@ -83,11 +85,15 @@ spec:
       app.kubernetes.io/name: alertmanager
   policyTypes: ["Ingress", "Egress"]
   ingress:
-    # Alerts in, and Prometheus scraping Alertmanager's own metrics.
+    # Alerts in, and Prometheus scraping Alertmanager's own metrics; the dashboard reads
+    # which alerts are held back (GET /api/v2/alerts) for the alert inbox.
     - from:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: prometheus
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: dashboard
       ports:
         - port: 9093
           protocol: TCP
@@ -136,10 +142,14 @@ spec:
       app.kubernetes.io/name: alert-sink
   policyTypes: ["Ingress", "Egress"]
   ingress:
+    # Notifications in from Alertmanager; the dashboard reads the inbox and the heartbeat.
     - from:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: alertmanager
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: dashboard
       ports:
         - port: 9095
           protocol: TCP
@@ -176,8 +186,8 @@ spec:
         - port: 9090
           protocol: TCP
 ---
-# The dashboard reads Prometheus and nothing else (for now; the alert inbox will add
-# Alertmanager and the sink). Like Grafana, it is only reachable through port-forward.
+# The dashboard reads Prometheus (tiles, details), Alertmanager and the alert sink (the
+# alert inbox), and nothing else. Like Grafana, it is only reachable through port-forward.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -207,4 +217,18 @@ spec:
               app.kubernetes.io/name: prometheus
       ports:
         - port: 9090
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alertmanager
+      ports:
+        - port: 9093
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alert-sink
+      ports:
+        - port: 9095
           protocol: TCP

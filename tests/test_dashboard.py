@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -522,9 +523,7 @@ def test_run_reads_the_grafana_link(monkeypatch, env, expected):
     else:
         monkeypatch.setenv("DASHBOARD_GRAFANA_URL", env)
     seen: dict = {}
-    monkeypatch.setattr(
-        dash, "create_app", lambda url, grafana_url, api_url: seen.update(g=grafana_url)
-    )
+    monkeypatch.setattr(dash, "create_app", lambda url, **kw: seen.update(g=kw["grafana_url"]))
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     dash.run()
     assert seen["g"] == expected
@@ -846,9 +845,202 @@ def test_run_reads_the_api_link(monkeypatch, env, expected):
     else:
         monkeypatch.setenv("DASHBOARD_API_URL", env)
     seen: dict = {}
-    monkeypatch.setattr(
-        dash, "create_app", lambda url, grafana_url, api_url: seen.update(a=api_url)
-    )
+    monkeypatch.setattr(dash, "create_app", lambda url, **kw: seen.update(a=kw["api_url"]))
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     dash.run()
     assert seen["a"] == expected
+
+
+# --- the alert inbox (D-006 step 3) -----------------------------------------------------------
+
+AM_ALERTS = [
+    {
+        "fingerprint": "a1",
+        "labels": {"alertname": "TargetDown", "severity": "page", "target": "blackhole"},
+        "annotations": {"summary": "blackhole is down from every region"},
+        "status": {"state": "active", "inhibitedBy": [], "silencedBy": []},
+    },
+    {
+        "fingerprint": "b2",
+        "labels": {
+            "alertname": "TargetSlow",
+            "severity": "warn",
+            "target": "blackhole",
+            "region": "eu-sim",
+        },
+        "annotations": {"summary": "blackhole p95 is 3s from eu-sim"},
+        "status": {"state": "suppressed", "inhibitedBy": ["a1"], "silencedBy": []},
+    },
+    {
+        "fingerprint": "c3",
+        "labels": {"alertname": "ProbeRegionMissing", "severity": "warn", "region": "us-sim"},
+        "annotations": {},
+        "status": {"state": "suppressed", "inhibitedBy": ["a1", "zz"], "silencedBy": []},
+    },
+    {
+        "fingerprint": "d4",
+        "labels": {"alertname": "TargetSlow", "severity": "warn", "target": "api"},
+        "annotations": {"summary": "s"},
+        "status": {"state": "suppressed", "inhibitedBy": [], "silencedBy": ["s1"]},
+    },
+    {
+        "fingerprint": "e5",
+        "labels": {"alertname": "Odd", "severity": "page"},
+        "status": {"state": "suppressed", "inhibitedBy": ["gone"], "silencedBy": []},
+    },
+    {
+        "fingerprint": "w",
+        "labels": {"alertname": "Watchdog", "severity": "none"},
+        "status": {"state": "suppressed", "inhibitedBy": [], "silencedBy": ["s2"]},
+    },
+    "not an alert",
+]
+SINK_NOTES = [
+    {
+        "received_at": f"2026-12-26T14:{m:02d}:00+00:00",
+        "receiver": "page",
+        "payload": {"alerts": [{**AM_ALERTS[0], "status": "firing"}]},  # type: ignore[dict-item]
+    }
+    for m in range(60)
+]
+SINK_HEARTBEAT = {"state": "ok", "reason": "last heartbeat 12s ago", "last_seen": "x"}
+
+
+def test_held_back_names_the_reason():
+    held = dash.held_back(AM_ALERTS)  # type: ignore[arg-type]
+    assert [(h.name, h.severity, h.target, h.by, h.reason) for h in held] == [
+        ("Odd", "page", None, [], "Not sent: held back by an inhibition rule."),
+        ("ProbeRegionMissing", "warn", None, ["TargetDown"], "Not sent: TargetDown is firing."),
+        (
+            "TargetSlow",
+            "warn",
+            "api",
+            [],
+            "Not sent: silenced in Alertmanager.",
+        ),
+        (
+            "TargetSlow",
+            "warn",
+            "blackhole",
+            ["TargetDown"],
+            "Not sent: TargetDown is firing for the same target.",
+        ),
+    ]
+    assert held[1].summary == "ProbeRegionMissing" and held[3].region == "eu-sim"
+
+
+def test_held_back_by_several():
+    alerts = [
+        {"fingerprint": "1", "labels": {"alertname": "A"}, "status": {"state": "active"}},
+        {"fingerprint": "2", "labels": {"alertname": "B"}, "status": {"state": "active"}},
+        {
+            "fingerprint": "3",
+            "labels": {"alertname": "C", "target": "t"},
+            "status": {"state": "suppressed", "inhibitedBy": ["2", "1"]},
+        },
+    ]
+    [held] = dash.held_back(alerts)
+    assert held.reason == "Not sent: A and B are firing for the same target."
+
+
+def inbox_client(
+    routes: Mapping[str, object], web_dir: Path, inbox_url: str | None = "http://localhost:9095"
+) -> TestClient:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        answer = routes[f"{request.url.host}{request.url.path}"]
+        return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    app = create_app(
+        "http://prom:9090",
+        client,
+        web_dir,
+        clock=lambda: NOW,
+        alertmanager_url="http://am:9093/",
+        alertsink_url="http://sink:9095",
+        inbox_url=inbox_url,
+    )
+    test_client = TestClient(app)
+    test_client.seen = seen  # type: ignore[attr-defined]
+    return test_client
+
+
+HEALTHY_INBOX = {
+    "am/api/v2/alerts": AM_ALERTS,
+    "sink/notifications": SINK_NOTES,
+    "sink/heartbeat": SINK_HEARTBEAT,
+}
+
+
+def test_alerts_endpoint(web):
+    with inbox_client(HEALTHY_INBOX, web) as c:
+        r = c.get("/api/alerts")
+        seen = c.seen  # type: ignore[attr-defined]
+    assert r.status_code == 200
+    body = r.json()
+    assert body["generated_at"] == NOW.isoformat()
+    assert body["total"] == 60 and len(body["notifications"]) == dash.INBOX_LIMIT
+    first = body["notifications"][0]
+    assert first["received_at"] == "2026-12-26T14:59:00+00:00"
+    assert (first["tag"], first["tone"], first["target"]) == ("Page", "down", "blackhole")
+    assert body["heartbeat"] == {
+        "state": "ok",
+        "tone": "up",
+        "text": "Alerting path OK: last heartbeat 12s ago.",
+        "last_seen": "x",
+    }
+    assert [h["name"] for h in body["held_back"]][-1] == "TargetSlow"
+    assert body["inbox_url"] == "http://localhost:9095"
+    assert body["alertmanager_error"] is None and body["alert_sink_error"] is None
+    assert all(req.headers["accept"] == "application/json" for req in seen)
+
+
+def test_alerts_endpoint_survives_one_source_failing(web, caplog):
+    routes = {**HEALTHY_INBOX, "am/api/v2/alerts": httpx.Response(503, text="no")}
+    with inbox_client(routes, web, inbox_url=None) as c, caplog.at_level("WARNING"):
+        body = c.get("/api/alerts").json()
+    assert body["held_back"] == [] and body["total"] == 60
+    assert body["alertmanager_error"].startswith("HTTPStatusError: ")
+    assert body["inbox_url"] is None
+    assert any("alertmanager at http://am:9093" in m for m in caplog.messages)
+
+    routes = {**HEALTHY_INBOX, "sink/heartbeat": httpx.Response(200, text="not json")}
+    with inbox_client(routes, web) as c, caplog.at_level("WARNING"):
+        body = c.get("/api/alerts").json()
+    assert body["heartbeat"] is None and body["notifications"] == [] and body["total"] == 0
+    assert body["alert_sink_error"].startswith("JSONDecodeError") and body["held_back"]
+    assert any("alert sink at http://sink:9095" in m for m in caplog.messages)
+
+
+def test_alerts_endpoint_with_odd_shapes(web):
+    routes = {"am/api/v2/alerts": {"not": "a list"}, "sink/notifications": {}, "sink/heartbeat": []}
+    with inbox_client(routes, web) as c:
+        body = c.get("/api/alerts").json()
+    assert body["held_back"] == [] and body["notifications"] == []
+    assert body["heartbeat"]["state"] == "missing"
+
+
+def test_run_reads_the_inbox_addresses(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_ALERTMANAGER_URL", "http://am:1")
+    monkeypatch.setenv("DASHBOARD_ALERTSINK_URL", "http://sink:2")
+    monkeypatch.setenv("DASHBOARD_INBOX_URL", "")
+    seen: dict = {}
+    monkeypatch.setattr(dash, "create_app", lambda url, **kw: seen.update(kw))
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    dash.run()
+    assert (seen["alertmanager_url"], seen["alertsink_url"], seen["inbox_url"]) == (
+        "http://am:1",
+        "http://sink:2",
+        None,
+    )
+    for name in ("DASHBOARD_ALERTMANAGER_URL", "DASHBOARD_ALERTSINK_URL", "DASHBOARD_INBOX_URL"):
+        monkeypatch.delenv(name)
+    dash.run()
+    assert (seen["alertmanager_url"], seen["alertsink_url"], seen["inbox_url"]) == (
+        dash.DEFAULT_ALERTMANAGER_URL,
+        dash.DEFAULT_ALERTSINK_URL,
+        dash.DEFAULT_INBOX_URL,
+    )

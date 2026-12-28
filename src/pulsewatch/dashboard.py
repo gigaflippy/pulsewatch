@@ -1,8 +1,9 @@
 """The Pulsewatch dashboard: `pulsewatch-dashboard` (DECISIONS.md, D-006).
 
 A small FastAPI service in the monitoring namespace (and in compose). It serves the
-frontend (frontend/, built by Vite into pulsewatch/web/) and one JSON endpoint the page
-polls, GET /api/status.
+frontend (frontend/, built by Vite into pulsewatch/web/) and the JSON the page polls:
+GET /api/status (from Prometheus), GET /api/targets/{name} (the details panel, from
+Prometheus) and GET /api/alerts (the alert inbox, from Alertmanager and the alert sink).
 
 The colours come from Prometheus, not from one agent: each agent only knows its own
 region, and Prometheus scrapes all of them. A target is
@@ -38,6 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_serializer
 
 from pulsewatch import __version__
+from pulsewatch.alertcards import heartbeat_line, notification_cards
 
 log = logging.getLogger("pulsewatch.dashboard")
 
@@ -98,6 +100,15 @@ Q_RANGE_CHECKS = "sum by (target, region) (increase(pulsewatch_probes_total{sel}
 Q_RANGE_FAILED = "sum by (target, region) (increase(pulsewatch_probes_total{sel_down}[{r}]))"
 Q_LAST_ERROR = "pulsewatch_last_error_timestamp_seconds{sel}"
 
+# The alert inbox (D-006 step 3). Service addresses the dashboard itself connects to:
+DEFAULT_ALERTMANAGER_URL = "http://alertmanager:9093"
+DEFAULT_ALERTSINK_URL = "http://alert-sink:9095"
+# ...and the sink's own page, as an address for the viewer's browser (compose and
+# `make k8s-forward` both publish it on :9095).
+DEFAULT_INBOX_URL = "http://localhost:9095"
+# The inbox shows the newest notifications; the sink keeps up to 500.
+INBOX_LIMIT = 50
+
 # The built frontend, shipped inside the package (the image's frontend build stage puts it
 # there; locally, `npm run build` in frontend/ does).
 WEB_DIR = Path(str(files("pulsewatch").joinpath("web")))
@@ -127,6 +138,10 @@ State = Literal["up", "degraded", "down"]
 
 class PrometheusError(Exception):
     """Prometheus could not be reached or answered with an error."""
+
+
+class UpstreamError(Exception):
+    """Alertmanager or the alert sink could not be read."""
 
 
 # --- Response models ----------------------------------------------------------------------
@@ -283,6 +298,73 @@ class TargetDetails(BaseModel):
     )
     api_url: str | None = Field(
         description="This target's recent probe results in the agent API (one region)."
+    )
+
+    @field_serializer("generated_at")
+    def _generated(self, v: datetime) -> str:
+        return v.isoformat()
+
+
+class InboxCard(BaseModel):
+    """One alert of one notification the sink received (pulsewatch.alertcards.Card)."""
+
+    key: str
+    status: Literal["firing", "resolved"]
+    tone: Literal["down", "degraded", "up", "neutral"] = Field(
+        description="The card's colour: page = down, warn = degraded, resolved = up."
+    )
+    tag: str = Field(examples=["Page"])
+    name: str = Field(examples=["TargetDown"])
+    summary: str = Field(examples=["example is down from every region"])
+    target: str | None = None
+    region: str | None = None
+    receiver: str = Field(description="Alertmanager receiver it was delivered to.")
+    received_at: str = Field(json_schema_extra={"format": "date-time"})
+    starts_at: str | None = Field(default=None, json_schema_extra={"format": "date-time"})
+    ends_at: str | None = Field(default=None, json_schema_extra={"format": "date-time"})
+
+
+class HeartbeatStatus(BaseModel):
+    """The alert sink's dead man's switch, as one sentence."""
+
+    state: Literal["ok", "waiting", "missing"]
+    tone: Literal["up", "neutral", "down"]
+    text: str = Field(examples=["Alerting path OK: last heartbeat 12s ago."])
+    last_seen: str | None = None
+
+
+class HeldBack(BaseModel):
+    """An alert Prometheus fires but Alertmanager does not send (inhibited or silenced)."""
+
+    name: str = Field(examples=["TargetSlow"])
+    severity: str = Field(examples=["warn"])
+    summary: str
+    target: str | None = None
+    region: str | None = None
+    by: list[str] = Field(
+        default_factory=list, description="The alerts that inhibit it.", examples=[["TargetDown"]]
+    )
+    reason: str = Field(examples=["Not sent: TargetDown is firing for the same target."])
+
+
+class AlertInbox(BaseModel):
+    """GET /api/alerts: what reached the alert sink, and what Alertmanager holds back."""
+
+    generated_at: datetime = Field(json_schema_extra={"format": "date-time"})
+    heartbeat: HeartbeatStatus | None = Field(description="Null when the sink can't be read.")
+    notifications: list[InboxCard] = Field(
+        description=f"Newest first, at most {INBOX_LIMIT}; one card per alert."
+    )
+    total: int = Field(description="Cards in the sink's inbox (it keeps 500 notifications).")
+    held_back: list[HeldBack]
+    inbox_url: str | None = Field(
+        default=None, description="The sink's own page, for the viewer's browser."
+    )
+    alertmanager_error: str | None = Field(
+        default=None, description="Why Alertmanager couldn't be read; null when it could."
+    )
+    alert_sink_error: str | None = Field(
+        default=None, description="Why the alert sink couldn't be read; null when it could."
     )
 
     @field_serializer("generated_at")
@@ -662,6 +744,107 @@ class Prometheus:
         )
 
 
+# --- The alert inbox (D-006 step 3) ----------------------------------------------------------
+
+
+def held_back(alerts: list[dict[str, Any]]) -> list[HeldBack]:
+    """Alertmanager's suppressed alerts (GET /api/v2/alerts), with the reason in words."""
+    names = {
+        a.get("fingerprint"): a.get("labels", {}).get("alertname", "?")
+        for a in alerts
+        if isinstance(a, dict)
+    }
+    out = []
+    for a in alerts:
+        if not isinstance(a, dict):
+            continue
+        labels: dict[str, str] = a.get("labels") or {}
+        status = a.get("status") or {}
+        name = labels.get("alertname", "?")
+        if status.get("state") != "suppressed" or name in HIDDEN_ALERTS:
+            continue
+        by = sorted({names.get(fp, "?") for fp in status.get("inhibitedBy") or []})
+        known = [b for b in by if b != "?"]
+        if known:
+            verb = "is" if len(known) == 1 else "are"
+            same = " for the same target" if labels.get("target") else ""
+            reason = f"Not sent: {' and '.join(known)} {verb} firing{same}."
+        elif status.get("silencedBy"):
+            reason = "Not sent: silenced in Alertmanager."
+        else:
+            reason = "Not sent: held back by an inhibition rule."
+        out.append(
+            HeldBack(
+                name=name,
+                severity=labels.get("severity", "none"),
+                summary=(a.get("annotations") or {}).get("summary", name),
+                target=labels.get("target"),
+                region=labels.get("region"),
+                by=known,
+                reason=reason,
+            )
+        )
+    out.sort(
+        key=lambda h: (_ALERT_ORDER.get(h.severity, 2), h.name, h.target or "", h.region or "")
+    )
+    return out
+
+
+class Upstream:
+    """GET a JSON document from Alertmanager or the alert sink."""
+
+    def __init__(self, base_url: str, client: httpx.AsyncClient) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.client = client
+
+    async def get(self, path: str) -> Any:
+        try:
+            resp = await self.client.get(
+                f"{self.base_url}{path}", headers={"Accept": "application/json"}
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise UpstreamError(f"{type(e).__name__}: {e}") from e
+
+
+async def read_inbox(
+    alertmanager: Upstream, sink: Upstream, now: datetime, inbox_url: str | None = None
+) -> AlertInbox:
+    """Both sources at once; either can fail without hiding what the other said."""
+    am, notes, beat = await asyncio.gather(
+        alertmanager.get("/api/v2/alerts"),
+        sink.get("/notifications"),
+        sink.get("/heartbeat"),
+        return_exceptions=True,
+    )
+    inbox = AlertInbox(
+        generated_at=now,
+        heartbeat=None,
+        notifications=[],
+        total=0,
+        held_back=[],
+        inbox_url=inbox_url,
+    )
+    if isinstance(am, BaseException):
+        log.warning("alertmanager at %s: %s", alertmanager.base_url, am)
+        inbox.alertmanager_error = str(am)
+    elif isinstance(am, list):
+        inbox.held_back = held_back(am)
+    sink_error = next((r for r in (notes, beat) if isinstance(r, BaseException)), None)
+    if sink_error is not None:
+        log.warning("alert sink at %s: %s", sink.base_url, sink_error)
+        inbox.alert_sink_error = str(sink_error)
+    else:
+        cards = notification_cards(notes if isinstance(notes, list) else [])
+        inbox.total = len(cards)
+        inbox.notifications = [InboxCard.model_validate(c) for c in cards[:INBOX_LIMIT]]
+        inbox.heartbeat = HeartbeatStatus.model_validate(
+            heartbeat_line(beat if isinstance(beat, dict) else {})
+        )
+    return inbox
+
+
 # --- The app --------------------------------------------------------------------------------
 
 
@@ -672,9 +855,14 @@ def create_app(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     grafana_url: str | None = DEFAULT_GRAFANA_URL,
     api_url: str | None = DEFAULT_API_URL,
+    alertmanager_url: str = DEFAULT_ALERTMANAGER_URL,
+    alertsink_url: str = DEFAULT_ALERTSINK_URL,
+    inbox_url: str | None = DEFAULT_INBOX_URL,
 ) -> FastAPI:
     http = client or httpx.AsyncClient(timeout=QUERY_TIMEOUT)
     prometheus = Prometheus(prometheus_url, http)
+    alertmanager = Upstream(alertmanager_url, http)
+    sink = Upstream(alertsink_url, http)
     app = FastAPI(title="Pulsewatch dashboard", version=__version__, docs_url=None, redoc_url=None)
 
     @app.middleware("http")
@@ -724,6 +912,13 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"no region reports target '{name}'")
         return build_details(name, range_, snap, now, grafana_url, api_url)
 
+    @app.get("/api/alerts", response_model=AlertInbox)
+    async def alerts() -> Any:
+        """The alert inbox: notifications the sink received, the heartbeat, and the alerts
+        Alertmanager holds back. Always 200; a source that can't be read is named in
+        alertmanager_error or alert_sink_error."""
+        return await read_inbox(alertmanager, sink, clock(), inbox_url)
+
     @app.get("/favicon.svg", include_in_schema=False)
     def favicon() -> Response:
         return Response(_FAVICON, media_type="image/svg+xml")
@@ -752,8 +947,26 @@ def run() -> None:
     grafana = os.environ.get("DASHBOARD_GRAFANA_URL", DEFAULT_GRAFANA_URL) or None
     # Where the details panel's "probe results" link points (empty hides it).
     api = os.environ.get("DASHBOARD_API_URL", DEFAULT_API_URL) or None
-    log.info("dashboard on %s:%d, reading Prometheus at %s", host, port, url)
-    app = create_app(url, grafana_url=grafana, api_url=api)
+    # The alert inbox: the two services it reads, and the sink page's link (empty hides it).
+    am = os.environ.get("DASHBOARD_ALERTMANAGER_URL", DEFAULT_ALERTMANAGER_URL)
+    sink = os.environ.get("DASHBOARD_ALERTSINK_URL", DEFAULT_ALERTSINK_URL)
+    inbox = os.environ.get("DASHBOARD_INBOX_URL", DEFAULT_INBOX_URL) or None
+    log.info(
+        "dashboard on %s:%d, reading Prometheus at %s, Alertmanager at %s, the alert sink at %s",
+        host,
+        port,
+        url,
+        am,
+        sink,
+    )
+    app = create_app(
+        url,
+        grafana_url=grafana,
+        api_url=api,
+        alertmanager_url=am,
+        alertsink_url=sink,
+        inbox_url=inbox,
+    )
     uvicorn.run(app, host=host, port=port, log_level="warning")
 
 

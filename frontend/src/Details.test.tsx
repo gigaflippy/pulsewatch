@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DashboardStatus, TargetDetails } from "./api";
 import { App, POLL_MS } from "./App";
 import { formatAgo, formatChecks, formatPercent, regionLabel, regionSentence } from "./describe";
-import { region, status, target } from "./fixtures";
+import { inbox, region, status, target } from "./fixtures";
 
 const STATUS: DashboardStatus = status({
   targets: [
@@ -66,6 +66,7 @@ beforeEach(() => {
   fetchMock.mockImplementation((input) => {
     const url = String(input);
     if (url === "/api/status") return Promise.resolve(new Response(JSON.stringify(STATUS)));
+    if (url === "/api/alerts") return Promise.resolve(new Response(JSON.stringify(inbox())));
     return Promise.resolve(detailsAnswer(url));
   });
 });

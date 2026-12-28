@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { DashboardStatus } from "./api";
+import { ALERTS_URL, type AlertInbox, type DashboardStatus } from "./api";
 import { App, POLL_MS, THEME_KEY } from "./App";
-import { alert, region, status, target } from "./fixtures";
+import { alert, card, inbox, region, status, target } from "./fixtures";
 
 const SERIES = Array.from({ length: 40 }, (_, i) => 100 + i);
 
@@ -29,6 +29,11 @@ const STATUS: DashboardStatus = status({
 });
 
 const fetchMock = vi.fn<typeof fetch>();
+// GET /api/alerts has its own mock, so the tests above queue only /api/status answers.
+const inboxMock = vi.fn<typeof fetch>();
+let INBOX: AlertInbox = inbox();
+const routed: typeof fetch = (input, init) =>
+  String(input) === ALERTS_URL ? inboxMock(input, init) : fetchMock(input, init);
 
 function respond(code: number, body: unknown) {
   fetchMock.mockResolvedValueOnce(new Response(typeof body === "string" ? body : JSON.stringify(body), { status: code }));
@@ -49,12 +54,15 @@ function findTiles() {
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  vi.stubGlobal("fetch", fetchMock);
+  INBOX = inbox();
+  inboxMock.mockImplementation(() => Promise.resolve(new Response(JSON.stringify(INBOX))));
+  vi.stubGlobal("fetch", routed);
 });
 
 afterEach(() => {
   cleanup();
   fetchMock.mockReset();
+  inboxMock.mockReset();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   window.localStorage.clear();
@@ -255,4 +263,46 @@ it("shows a loading line first; a lone region says 'this region'", async () => {
   expect(await screen.findByText("No response · this region")).toBeTruthy();
   expect(screen.getByRole("region", { name: /Active alerts/ }).textContent).toContain("WarningOthersomethingstart unknown");
   expect(screen.getByRole("region", { name: "Key numbers" }).textContent).toContain("Median latency, now–");
+});
+
+it("shows the alert inbox under the columns, and marks alerts Alertmanager holds back", async () => {
+  INBOX = inbox({
+    notifications: [card()],
+    total: 1,
+    held_back: [
+      {
+        name: "TargetDown",
+        severity: "page",
+        summary: "x",
+        target: "blackhole",
+        region: null,
+        by: [],
+        reason: "Not sent: silenced in Alertmanager.",
+      },
+    ],
+  });
+  respond(200, STATUS);
+  render(<App clockOptions={clockOptions} />);
+  const box = await screen.findByRole("region", { name: /Alert inbox/ });
+  expect(within(box).getByText("Alerting path OK: last heartbeat 12s ago.")).toBeTruthy();
+  expect(within(box).getByText("blackhole is down from every region")).toBeTruthy();
+  const active = screen.getByRole("region", { name: /Active alerts/ });
+  expect(within(active).getByText("Not sent: silenced in Alertmanager.")).toBeTruthy();
+  expect(inboxMock).toHaveBeenCalledWith(ALERTS_URL, expect.anything());
+
+  // The inbox polls with the page, and its own failure leaves the tiles alone.
+  inboxMock.mockImplementationOnce(() => Promise.reject(new TypeError("Failed to fetch")));
+  respond(200, STATUS);
+  await poll();
+  expect(await within(box).findByText(/Can't load the alert inbox: Failed to fetch\./)).toBeTruthy();
+  expect(screen.queryByText(/Can't load the status/)).toBeNull();
+  expect((await findTiles()).length).toBe(2);
+});
+
+it("ignores an aborted inbox request", async () => {
+  inboxMock.mockImplementationOnce(() => Promise.reject(new DOMException("gone", "AbortError")));
+  respond(200, STATUS);
+  render(<App clockOptions={clockOptions} />);
+  const box = await screen.findByRole("region", { name: /Alert inbox/ });
+  expect(within(box).getByText("Loading the alert inbox…")).toBeTruthy();
 });

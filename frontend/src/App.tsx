@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import markDark from "../../docs/brand/pulsewatch-mark-dark.svg";
 import markLight from "../../docs/brand/pulsewatch-mark.svg";
-import { type DashboardStatus, fetchStatus, type Range, STATUS_URL } from "./api";
+import { ALERTS_URL, type AlertInbox, type DashboardStatus, fetchAlerts, fetchStatus, type Range, STATUS_URL } from "./api";
 import { Details } from "./Details";
 import { type Clock, formatDate, formatSeconds } from "./describe";
 import { diffEvents, type FeedEvent, mergeFeed } from "./events";
+import { Inbox } from "./Inbox";
 import { Alerts, Banner, Events, Numbers } from "./Panels";
 import { TargetTile } from "./TargetTile";
 
@@ -44,6 +45,8 @@ export function App({ clockOptions }: Props) {
   const [status, setStatus] = useState<DashboardStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feed, setFeed] = useState<FeedEvent[]>([]);
+  const [inbox, setInbox] = useState<AlertInbox | null>(null);
+  const [inboxError, setInboxError] = useState<string | null>(null);
   // With prefers-reduced-motion, nothing moves until the viewer asks for it.
   const [live, setLive] = useState(() => !prefersReducedMotion());
   const [theme, setTheme] = useState<Theme>(storedTheme);
@@ -69,6 +72,16 @@ export function App({ clockOptions }: Props) {
       .catch((e: unknown) => {
         if (e instanceof DOMException && e.name === "AbortError") return;
         setError(e instanceof Error ? e.message : String(e));
+      });
+    // The alert inbox loads on its own: Alertmanager or the sink being down never hides the tiles.
+    fetchAlerts(signal)
+      .then((a) => {
+        setInbox(a);
+        setInboxError(null);
+      })
+      .catch((e: unknown) => {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setInboxError(e instanceof Error ? e.message : String(e));
       });
   }, []);
 
@@ -210,10 +223,11 @@ export function App({ clockOptions }: Props) {
               )}
             </section>
             <aside className="side" aria-label="Alerts and events">
-              <Alerts alerts={status.alerts} clock={clock} />
+              <Alerts alerts={status.alerts} clock={clock} heldBack={inbox?.held_back} />
               <Events events={feed} clock={clock} />
             </aside>
           </div>
+          <Inbox inbox={inbox} error={inboxError} clock={clock} />
         </main>
       )}
 
@@ -223,7 +237,7 @@ export function App({ clockOptions }: Props) {
           region. The same rules as the alerts. Select a tile for its details.
         </p>
         <p>
-          Raw data: <a href={STATUS_URL}>{STATUS_URL}</a>
+          Raw data: <a href={STATUS_URL}>{STATUS_URL}</a> · <a href={ALERTS_URL}>{ALERTS_URL}</a>
         </p>
       </footer>
     </div>

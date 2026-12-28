@@ -91,7 +91,10 @@ def checks_for(overlay: str) -> list[Check]:
             Check(m, "alert-sink", svc(m, "prometheus"), 9090, False, "sink has no egress"),
             Check(m, "alert-sink", "1.1.1.1", 443, False, "sink has no internet"),
             Check(m, "dashboard", svc(m, "prometheus"), 9090, True, "dashboard reads Prometheus"),
-            Check(m, "dashboard", svc(m, "alertmanager"), 9093, False, "Prometheus only"),
+            Check(m, "dashboard", svc(m, "alertmanager"), 9093, True, "alert inbox: held back"),
+            Check(m, "dashboard", svc(m, "alert-sink"), 9095, True, "alert inbox: delivered"),
+            Check(m, "dashboard", svc(m, "grafana"), 3000, False, "dashboard -> Grafana"),
+            Check(m, "dashboard", svc(a, "pulsewatch"), 8000, False, "only Prometheus scrapes"),
             Check(m, "dashboard", "1.1.1.1", 443, False, "dashboard has no internet"),
             Check(a, "pulsewatch", svc(m, "dashboard"), 8090, False, "agent -> dashboard"),
         ]
@@ -107,6 +110,7 @@ def checks_for(overlay: str) -> list[Check]:
             Check(m, "alert-sink", svc(eu, "pulsewatch"), 8000, False, "only Prometheus scrapes"),
             Check(m, "dashboard", svc(us, "pulsewatch"), 8000, False, "only Prometheus scrapes"),
             Check(m, "dashboard", svc(m, "prometheus"), 9090, True, "dashboard reads Prometheus"),
+            Check(m, "dashboard", svc(m, "alert-sink"), 9095, True, "alert inbox: delivered"),
             Check(eu, "pulsewatch", svc(m, "dashboard"), 8090, False, "agent -> dashboard"),
         ]
     raise ValueError(f"unknown overlay {overlay!r} (kind or multi-region)")

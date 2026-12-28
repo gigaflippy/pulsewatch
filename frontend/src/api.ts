@@ -77,7 +77,60 @@ export interface TargetDetails {
   api_url: string | null;
 }
 
+// GET /api/alerts: the alert inbox (D-006 step 3), from Alertmanager and the alert sink.
+
+/** One alert of one notification the sink received (pulsewatch/alertcards.py). */
+export interface InboxCard {
+  key: string;
+  status: "firing" | "resolved";
+  /** The card's colour: page = down, warn = degraded, resolved = up. */
+  tone: "down" | "degraded" | "up" | "neutral";
+  /** "Page", "Warning", "Resolved" or "Info". */
+  tag: string;
+  name: string;
+  summary: string;
+  target: string | null;
+  region: string | null;
+  receiver: string;
+  received_at: string;
+  starts_at: string | null;
+  ends_at: string | null;
+}
+
+/** The sink's dead man's switch, as one sentence. */
+export interface HeartbeatStatus {
+  state: "ok" | "waiting" | "missing";
+  tone: "up" | "neutral" | "down";
+  text: string;
+  last_seen: string | null;
+}
+
+/** An alert Prometheus fires but Alertmanager doesn't send (inhibited or silenced). */
+export interface HeldBack {
+  name: string;
+  severity: string;
+  summary: string;
+  target: string | null;
+  region: string | null;
+  by: string[];
+  reason: string;
+}
+
+export interface AlertInbox {
+  generated_at: string;
+  heartbeat: HeartbeatStatus | null;
+  /** Newest first, at most 50. */
+  notifications: InboxCard[];
+  total: number;
+  held_back: HeldBack[];
+  /** The sink's own page (:9095), for this browser; null hides the link. */
+  inbox_url: string | null;
+  alertmanager_error: string | null;
+  alert_sink_error: string | null;
+}
+
 export const STATUS_URL = "/api/status";
+export const ALERTS_URL = "/api/alerts";
 
 export function detailsUrl(name: string, range: Range): string {
   return `/api/targets/${encodeURIComponent(name)}?range=${range}`;
@@ -86,6 +139,10 @@ export function detailsUrl(name: string, range: Range): string {
 /** Fetches the status; throws an Error with the server's explanation when it fails. */
 export function fetchStatus(signal?: AbortSignal): Promise<DashboardStatus> {
   return getJson<DashboardStatus>(STATUS_URL, signal);
+}
+
+export function fetchAlerts(signal?: AbortSignal): Promise<AlertInbox> {
+  return getJson<AlertInbox>(ALERTS_URL, signal);
 }
 
 export function fetchDetails(name: string, range: Range, signal?: AbortSignal): Promise<TargetDetails> {

@@ -48,7 +48,8 @@ services:
       - alert-sink
     restart: unless-stopped
 
-  # Local inbox for every alert notification: GET http://localhost:9095/notifications
+  # Local inbox for every alert notification: open http://localhost:9095 in a browser for
+  # alert cards; scripts get JSON from GET http://localhost:9095/notifications
   alert-sink:
     build: .
     entrypoint: ["pulsewatch-alertsink"]
@@ -68,10 +69,15 @@ services:
     entrypoint: ["pulsewatch-dashboard"]
     environment:
       DASHBOARD_PROMETHEUS_URL: http://prometheus:9090
+      # The alert inbox reads these two (D-006 step 3).
+      DASHBOARD_ALERTMANAGER_URL: http://alertmanager:9093
+      DASHBOARD_ALERTSINK_URL: http://alert-sink:9095
     ports:
       - "127.0.0.1:8090:8090"
     depends_on:
       - prometheus
+      - alertmanager
+      - alert-sink
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=2)"]
     restart: unless-stopped
