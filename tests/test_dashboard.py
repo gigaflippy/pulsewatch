@@ -946,6 +946,12 @@ def test_held_back_by_several():
 def inbox_client(
     routes: Mapping[str, object], web_dir: Path, inbox_url: str | None = "http://localhost:9095"
 ) -> TestClient:
+    return inbox_client_and_requests(routes, web_dir, inbox_url)[0]
+
+
+def inbox_client_and_requests(
+    routes: Mapping[str, object], web_dir: Path, inbox_url: str | None = "http://localhost:9095"
+) -> tuple[TestClient, list[httpx.Request]]:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -963,9 +969,7 @@ def inbox_client(
         alertsink_url="http://sink:9095",
         inbox_url=inbox_url,
     )
-    test_client = TestClient(app)
-    test_client.seen = seen  # type: ignore[attr-defined]
-    return test_client
+    return TestClient(app), seen
 
 
 HEALTHY_INBOX = {
@@ -976,9 +980,9 @@ HEALTHY_INBOX = {
 
 
 def test_alerts_endpoint(web):
-    with inbox_client(HEALTHY_INBOX, web) as c:
+    client, seen = inbox_client_and_requests(HEALTHY_INBOX, web)
+    with client as c:
         r = c.get("/api/alerts")
-        seen = c.seen  # type: ignore[attr-defined]
     assert r.status_code == 200
     body = r.json()
     assert body["generated_at"] == NOW.isoformat()
