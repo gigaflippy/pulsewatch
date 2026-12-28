@@ -162,6 +162,7 @@ def test_dependabot_covers_every_pinned_ecosystem():
         ("docker-compose", "/"),
         ("github-actions", "/"),
         ("terraform", "/infra/terraform"),
+        ("npm", "/frontend"),
     }
     assert all(u["schedule"]["interval"] for u in cfg["updates"])
 

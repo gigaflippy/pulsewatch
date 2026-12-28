@@ -9,7 +9,8 @@ resources:
 components:
   - ../../../components/default-deny
 images:
-  # The alert sink runs from the Pulsewatch image, side-loaded like the probe agents.
+  # The alert sink and the dashboard run from the Pulsewatch image, side-loaded like the
+  # probe agents.
   - name: pulsewatch
     newName: pulsewatch
     newTag: dev

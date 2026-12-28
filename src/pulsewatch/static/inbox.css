@@ -1,0 +1,223 @@
+/* The alert sink's page on :9095 (pulsewatch.alertcards.render_page): the same alert cards
+   and palette as the dashboard (frontend/src/styles.css). No script, so the theme follows
+   the viewer's system setting. tests/test_alertcards.py keeps the colours in step with
+   the dashboard's. */
+
+:root {
+  --bg: #0b1220;
+  --text: #e5e7eb;
+  --signal: #60a5fa;
+  --card: #111a2e;
+  --border: #24314d;
+  --muted: #a3adbf;
+  --up: #4ade80;
+  --up-tint: #193539;
+  --degraded: #fde047;
+  --degraded-tint: #323632;
+  --down: #fca5a5;
+  --down-tint: #322d3f;
+
+  color-scheme: dark;
+  font-family: Inter, system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f4f6fa;
+    --text: #111827;
+    --signal: #2563eb;
+    --card: #ffffff;
+    --border: #d5dbe6;
+    --muted: #4b5563;
+    --up: #15803d;
+    --up-tint: #dcfce7;
+    --degraded: #854d0e;
+    --degraded-tint: #fef9c3;
+    --down: #b91c1c;
+    --down-tint: #fee2e2;
+
+    color-scheme: light;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 16px clamp(12px, 2.5vw, 28px) 28px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+h1,
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--signal);
+}
+
+:focus-visible {
+  outline: 3px solid var(--signal);
+  outline-offset: 2px;
+}
+
+.top {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 10px;
+  margin-bottom: 14px;
+}
+
+.mark {
+  grid-row: span 2;
+}
+
+h1 {
+  font-family: "Space Grotesk", Inter, system-ui, sans-serif;
+  font-size: 1.4rem;
+  font-weight: 600;
+}
+
+.sub,
+.count,
+.foot,
+.empty,
+.alert__meta {
+  color: var(--muted);
+}
+
+.heartbeat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--state);
+  border-radius: 14px;
+  background: var(--tint);
+  font-weight: 600;
+}
+
+.dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--state);
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 8px;
+}
+
+/* 44 px touch targets. */
+.filters a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.filters a[aria-current="page"] {
+  border-color: var(--signal);
+  box-shadow: inset 0 0 0 1px var(--signal);
+  font-weight: 600;
+}
+
+.count {
+  margin-bottom: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.alerts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.alert {
+  padding: 8px 10px;
+  border: 1px solid var(--state);
+  border-radius: 10px;
+  background: var(--tint);
+}
+
+.alert__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.alert__name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.alert__summary {
+  overflow-wrap: anywhere;
+}
+
+.alert__meta {
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tag {
+  display: inline-flex;
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--state);
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--state);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.foot {
+  margin-top: 24px;
+  font-size: 0.85rem;
+}
+
+/* Colour for meaning only; every card also says its state in words. */
+.alert--neutral,
+.heartbeat--neutral {
+  --state: var(--muted);
+  --tint: var(--card);
+}
+
+.alert--up,
+.heartbeat--up {
+  --state: var(--up);
+  --tint: var(--up-tint);
+}
+
+.alert--degraded,
+.heartbeat--degraded {
+  --state: var(--degraded);
+  --tint: var(--degraded-tint);
+}
+
+.alert--down,
+.heartbeat--down {
+  --state: var(--down);
+  --tint: var(--down-tint);
+}

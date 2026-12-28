@@ -199,3 +199,16 @@ def test_numbers_are_rounded_for_people(tmp_path, targets, mock_client):
         assert good["latency_p95_ms"] == round(good["latency_p95_ms"], 1)
         latencies = [r["latency_ms"] for r in c.get("/targets/good/results").json()]
         assert latencies == [None, 101.3, 95.3]
+
+
+def test_last_error_metric(client):
+    """A failed probe exports why it failed; a success leaves the last error in place."""
+    client.post("/targets/bad/check")
+    client.post("/targets/good/check")
+    body = client.get("/metrics").text
+    lines = [line for line in body.splitlines() if line.startswith("pulsewatch_last_error")]
+    assert len(lines) == 1
+    assert lines[0].startswith(
+        'pulsewatch_last_error_timestamp_seconds{error="unexpected status 503",'
+        'region="eu-test",target="bad"}'
+    )

@@ -11,7 +11,7 @@
 
 Distributed uptime and latency monitor. Probes HTTP endpoints on a schedule, stores results, serves uptime/latency stats over a REST API, and exposes Prometheus metrics. It is built to run entirely on local infrastructure (Docker, local Kubernetes) at zero cost.
 
-> Status: **v0.1 core, Grafana, Kubernetes (kind), multi-region agents, Terraform, Argo CD GitOps, alert routing (Alertmanager, Telegram-ready), SLOs with error-budget burn-rate alerts, chaos experiments with meta-monitoring.** The original [roadmap](#roadmap) is complete; extras are listed under it.
+> Status: **v0.1 core, Grafana, Kubernetes (kind), multi-region agents, Terraform, Argo CD GitOps, alert routing (Alertmanager, Telegram-ready), SLOs with error-budget burn-rate alerts, chaos experiments with meta-monitoring; the Pulsewatch dashboard (status page, details on click and the alert inbox; a matching `/docs` comes next, D-006).** The original [roadmap](#roadmap) is complete; extras are listed under it.
 
 **New here?** Read [docs/GUIDE.md](docs/GUIDE.md) first. It explains the whole project in plain language: what each part does, how a probe becomes an alert, how to run it, and what went wrong along the way.
 
@@ -32,11 +32,12 @@ docker compose up --build
 
 `docker compose logs pulsewatch | grep loaded` shows which targets the agent loaded. The agent reads the file at startup, so after editing `targets.yaml` recreate it: `docker compose up -d --force-recreate pulsewatch` (a plain `restart` can keep the old file, because many editors save by replacing it).
 
+- **Dashboard: http://localhost:8090**: a NOC-wall status page. A summary banner, four big numbers, one tile per target (green, yellow or red, one plain sentence such as "Up in every region, 120 ms" or "Down in us-sim for 29 min", and a live latency chart per region), the firing alerts, a live events feed and the alert inbox (every alert Alertmanager delivered, as a card). Select a tile for its details: per-region uptime over 1 h, 24 h or 7 d, latency, checks, the last error, links to Grafana and the API, and the raw JSON. See [Dashboard](#dashboard).
 - API: http://localhost:8000/docs
 - Metrics: http://localhost:8000/metrics
 - Prometheus: http://localhost:9090 (try `pulsewatch_up` or `pulsewatch:latency_p95_seconds`)
 - Grafana: http://localhost:3000 (opens on the Pulsewatch dashboard; anonymous read-only, `admin`/`admin` to edit)
-- Alertmanager: http://localhost:9093, and every notification it sends lands in the alert sink at http://localhost:9095/notifications
+- Alertmanager: http://localhost:9093, and every notification it sends lands in the alert sink: open http://localhost:9095 in a browser for alert cards (scripts get JSON from `/notifications`)
 
 Without Docker:
 
@@ -46,6 +47,8 @@ pip install -e '.[dev]'
 cp targets.example.yaml targets.yaml
 pulsewatch
 ```
+
+The dashboard needs a Prometheus that scrapes the agents, so it is easiest in compose or kind. To run it by hand: `make frontend` (Node 22.12+), then `DASHBOARD_PROMETHEUS_URL=http://localhost:9090 pulsewatch-dashboard`.
 
 ## Configuration
 
@@ -92,6 +95,7 @@ Runtime settings come from environment variables:
 | `pulsewatch_probe_latency_seconds` | histogram | `target`, `region` |
 | `pulsewatch_probes_total` | counter | `target`, `region`, `result` (`up`/`down`); both start at 0 |
 | `pulsewatch_slo_objective` | gauge | `target`, `region`: `slo_objective` from the targets file |
+| `pulsewatch_last_error_timestamp_seconds` | gauge | `target`, `region`, `error`: time of the last failed probe, `error` says why (one series per target and region) |
 
 `deploy/prometheus/rules.yml` holds recording rules for 1h uptime ratio and p95 latency, plus these alerts:
 
@@ -136,7 +140,7 @@ Prometheus rules ──► Alertmanager ──┬─ Watchdog ──────
 
 - **Grouping:** by `alertname` and `target`. One notification per broken target, and the regions of one target are batched into it.
 - **Inhibition:** while `TargetDown` fires for a target (down from every region, paged), `TargetDownInSomeRegions`, `TargetSlow` and `ErrorBudgetBurnSlow` for the same target are held back. `ErrorBudgetBurnFast` holds back `ErrorBudgetBurnSlow` too, and `ProbeAgentsAbsent` holds back every `ProbeRegionMissing`. One page, not several messages about the same outage.
-- **Alert sink:** `pulsewatch-alertsink` is a tiny webhook inbox from the Pulsewatch image (standard library only). It logs one line per alert and serves `GET /notifications?receiver=page`. It makes routing visible, and testable, without any credential.
+- **Alert sink:** `pulsewatch-alertsink` is a tiny webhook inbox from the Pulsewatch image (standard library only). It logs one line per alert and serves `GET /notifications?receiver=page` as JSON, and the same inbox as readable alert cards when a browser opens http://localhost:9095. It makes routing visible, and testable, without any credential.
 - **Delivery is watched:** Prometheus scrapes Alertmanager, and `AlertmanagerNotificationsFailing` warns when a receiver keeps failing. A revoked token doesn't go unnoticed until the next real outage.
 - **The watcher is watched (dead man's switch):** `Watchdog` always fires, and Alertmanager sends it to the sink's `heartbeat` receiver every minute. If it stops for `ALERTSINK_HEARTBEAT_TIMEOUT` (300s), or Alertmanager reports it resolved because Prometheus stopped sending it, the sink logs an error and files a firing `HeartbeatMissing` under receiver `deadman` (`make alerts-inbox`, `curl localhost:9095/heartbeat`). CI stops Alertmanager, then Prometheus, on kind and checks that the sink notices each time. The limit: the sink runs in the same stack and has no way out (no egress), so it can't reach your phone, and losing the whole machine stops it too. That needs an external heartbeat service, which this zero-cost local stack does not use.
 
@@ -183,15 +187,48 @@ make alerts-telegram-off          # back to the sink only
 
 The dashboard is provisioned read-only. To change it, edit it in the UI, export the JSON, and replace `deploy/grafana/dashboards/pulsewatch.json`. `tests/test_deploy_config.py` fails if a panel queries a metric that the code or the recording rules don't produce, so renames can't silently blank a panel. The average-uptime query has a `promtool` unit test in `rules.test.yml` (a removed target no longer drags it down), and `test_deploy_config.py` checks that the test uses the panel's exact query.
 
-Compose publishes every port on `127.0.0.1` only, because Alertmanager, Prometheus and the alert sink have no login. If you change that, set `GRAFANA_ADMIN_PASSWORD` too.
+## Dashboard
+
+The Pulsewatch dashboard is for people who don't read PromQL, and big enough for a wall screen: http://localhost:8090 (compose), or `make k8s-forward` on kind. A summary banner ("1 site is down, 1 is slow", naming which and where), four big numbers (responding, median latency, slowest p95, active alerts), one tile per target, worst first, and on the right the firing alerts and a live events feed. Under it, the **alert inbox**: whether the alerting path is alive (the dead man's switch heartbeat), and every alert Alertmanager delivered, as a card (Page, Warning or Resolved, with its summary, target, region and times). A firing alert that Alertmanager holds back (inhibition or a silence) says so on its card. Dark by default, with a light theme; **Pause updates** stops everything that moves, and with reduced motion the page starts paused.
+
+<!-- Screenshot for Georgi to add: docs/img/dashboard.png, taken during `make chaos-partition`. -->
+
+Each tile has a colour, a word (OK, Slow, Partial, Down), one sentence, a live latency chart of the last 10 minutes (one line per region: solid, dashed, dotted), each region's latest latency and the uptime over 24 hours:
+
+| Colour | When | Example sentence |
+|---|---|---|
+| Green | up in every region | "Up in every region, 120 ms" |
+| Yellow | down in some regions but not all, or `TargetSlow` fires | "Down in us-sim for 29 min", "Slow in eu-sim, 2.4 s" |
+| Red | down in every region | "Down in every region for 29 min" |
+
+These are the conditions of `TargetDown`, `TargetDownInSomeRegions` and `TargetSlow`, read from Prometheus as they are now (without the alerts' `for:` delay), so the colours are right for one region or many: a single agent only knows its own region. The latency is the mean round trip of the last 5 minutes, "for 29 min" counts from when that region's state last changed (to the minute, looked up over the last 24 hours), and the alert cards are what Prometheus fires now (`/api/v1/alerts`, without the Watchdog heartbeat). The page polls every 5 seconds. "Open Grafana" points at http://localhost:3000; `DASHBOARD_GRAFANA_URL` changes it (empty hides it). The data behind it is one click away at `/api/status`.
+
+Select a tile (click, or Tab and Enter) to open its details under the grid: one card per region with its state now, uptime, mean latency, p95 and checks over the range you pick (1 h, 24 h or 7 d), and the last error and when it happened. **Open in Grafana** opens the overview dashboard filtered to that target and range, **Probe results (API)** opens the agent's `/targets/{name}/results` (http://localhost:8000; `DASHBOARD_API_URL` changes it), and **Show raw response** prints the JSON of `/api/targets/{name}?range=…`. Escape closes the panel.
+
+The alert inbox reads the alert sink and Alertmanager (`GET /api/alerts`, raw data linked from the page). The sink shows the same cards itself: open http://localhost:9095 in a browser, filter by receiver, or add `?format=json` for the raw list. `curl localhost:9095/notifications` and the CI checks still get JSON. One module, `src/pulsewatch/alertcards.py`, decides what a card says for both.
+
+How it is built (D-006): `pulsewatch-dashboard` is a small FastAPI service from the same package and image as the agent (`src/pulsewatch/dashboard.py`). It reads the Prometheus HTTP API (and, for the alert inbox, Alertmanager and the alert sink) and serves a React + TypeScript frontend (`frontend/`, built with Vite). The image builds the frontend in a Node stage and keeps only the static files, so the final image has no Node, and the fonts (Space Grotesk and Inter, both SIL OFL) and logo are bundled: the page works offline. The palettes use the `docs/brand` colours (signal blue for the charts and links), with separate green, yellow and red status colours, and `palette.test.ts` checks WCAG contrast in both themes.
+
+Working on the frontend:
+
+```bash
+make frontend-check            # npm ci, then ESLint, TypeScript and Vitest (the CI frontend job)
+docker compose up -d --build   # a backend on :8090 to develop against
+cd frontend && npm run dev     # hot reload on http://localhost:5173, data proxied to :8090
+make frontend                  # build into src/pulsewatch/web, served by pulsewatch-dashboard
+```
+
+npm dependencies are pinned to exact versions in `package.json`, locked in `package-lock.json`, installed with `npm ci` with install scripts off (`frontend/.npmrc`), and kept current by Dependabot like the Python ones.
+
+Compose publishes every port on `127.0.0.1` only, because Alertmanager, Prometheus, the alert sink and the dashboard have no login. If you change that, set `GRAFANA_ADMIN_PASSWORD` too.
 
 ## Kubernetes (kind / k3d)
 
-The same stack runs on a local cluster: Pulsewatch, Prometheus, Alertmanager (with the alert sink) and Grafana in the `pulsewatch` namespace. It's built with Kustomize, so you only need `kubectl` and nothing has to be installed in the cluster.
+The same stack runs on a local cluster: Pulsewatch, Prometheus, Alertmanager (with the alert sink), Grafana and the dashboard in the `pulsewatch` namespace. It's built with Kustomize, so you only need `kubectl` and nothing has to be installed in the cluster.
 
 ```bash
 make kind-up        # create kind cluster, build + load image, apply, wait for rollouts
-make k8s-forward    # API :8000, Prometheus :9090, Grafana :3000
+make k8s-forward    # dashboard :8090, API :8000, Prometheus :9090, Grafana :3000, Alertmanager :9093, sink :9095
 make kind-down
 ```
 
@@ -200,7 +237,7 @@ Needs `docker`, [`kind`](https://kind.sigs.k8s.io/) and `kubectl`. The image is 
 ```
 deploy/k8s/
   base/                 Pulsewatch Deployment, Service, PVC, targets ConfigMap (targets.yaml)
-  monitoring/           Prometheus (TSDB on a PVC), Alertmanager, alert sink, Grafana Deployments/Services
+  monitoring/           Prometheus (TSDB on a PVC), Alertmanager, alert sink, Grafana, dashboard Deployments/Services
   overlays/kind/        single region: everything in one namespace, region=kind-local
   overlays/multi-region/ one namespace per region (eu-sim, us-sim) + shared monitoring namespace
   kind-config.yaml
@@ -362,15 +399,16 @@ Every Pulsewatch namespace starts from a **default-deny** NetworkPolicy (`deploy
 | From | To | Why |
 |---|---|---|
 | Grafana | Prometheus :9090 | dashboards |
+| Pulsewatch dashboard | Prometheus :9090, Alertmanager :9093, alert sink :9095 | target colours; the alert inbox |
 | Prometheus | every probe agent :8000 (any namespace), Alertmanager :9093, the Kubernetes API | scraping, alerts, pod discovery |
 | Alertmanager | alert sink :9095, public HTTPS | notifications (Telegram) |
 | Probe agent | DNS, public internet | probing targets |
 
-Nothing else flows: an agent can't reach Prometheus, Grafana, Alertmanager or another region's agent, and the alert sink can't connect anywhere. (Traffic from a pod to its own node is outside NetworkPolicy, and on kind the API server runs on the node, so that one stays reachable; the agent has no API token, `automountServiceAccountToken: false`.) The probe agents' internet rule excludes private ranges, so to probe something on your LAN add its CIDR in `deploy/k8s/base/networkpolicy.yaml`. `kubectl port-forward` still works, since it doesn't go through the pod network.
+Nothing else flows: an agent can't reach Prometheus, Grafana, Alertmanager or another region's agent, the alert sink can't connect anywhere, and the dashboard reaches only Prometheus, Alertmanager and the alert sink (read-only GETs). (Traffic from a pod to its own node is outside NetworkPolicy, and on kind the API server runs on the node, so that one stays reachable; the agent has no API token, `automountServiceAccountToken: false`.) The probe agents' internet rule excludes private ranges, so to probe something on your LAN add its CIDR in `deploy/k8s/base/networkpolicy.yaml`. `kubectl port-forward` still works, since it doesn't go through the pod network.
 
 kind's default CNI (kindnet) enforces NetworkPolicy, and CI proves it: the `kind` and `kind-multi-region` jobs run `make netpol-check` (`scripts/netpol_check.py`), which opens real connections from inside the pods. Forbidden paths must time out or be refused, the agent must still reach the internet, and a temporary allow rule must open one forbidden path and close it again when deleted, so "blocked" can't just mean "the network is broken". `tests/test_networkpolicy.py` checks the whole connection matrix statically as well.
 
-CI (GitHub Actions) runs lint, strict type checking (mypy), tests on Python 3.11 to 3.13 with a 100% coverage gate, a Docker build with a smoke test, an image vulnerability scan with an SBOM, a release dry run (see [Releases](#releases)), and a full-stack job that runs `promtool check config`, brings up the compose stack, and checks that Prometheus is scraping Pulsewatch and Alertmanager, Grafana serves the provisioned dashboard and a healthy datasource, and an alert travels from a failing probe to the alert sink (see [Alert routing](#alert-routing)).
+CI (GitHub Actions) runs lint, strict type checking (mypy), tests on Python 3.11 to 3.13 with a 100% coverage gate, the frontend's ESLint, TypeScript and Vitest checks, a Docker build with a smoke test (the image serves the built dashboard and contains no Node), an image vulnerability scan with an SBOM, a release dry run (see [Releases](#releases)), and a full-stack job that runs `promtool check config`, brings up the compose stack, and checks that Prometheus is scraping Pulsewatch and Alertmanager, Grafana serves the provisioned dashboard and a healthy datasource, and an alert travels from a failing probe to the alert sink (see [Alert routing](#alert-routing)).
 
 ## How this was built
 
@@ -403,6 +441,7 @@ Beyond the original roadmap:
 - ~~Per-target availability SLOs: error-budget recording rules, multiwindow burn-rate alerts, dashboard row~~ ✅
 - ~~Chaos experiments (regional partition, lost region, all agents lost), CI-tested on kind, plus meta-monitoring alerts for lost probe agents~~ ✅
 - ~~Project guide with architecture diagrams ([docs/GUIDE.md](docs/GUIDE.md))~~ ✅
+- Pulsewatch dashboard (D-006), one step per PR: status page, details on click and the alert inbox (also on :9095) in review; `/docs` in the same palette next
 
 ### This week (26 Oct – 1 Nov 2026)
 

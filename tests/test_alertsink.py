@@ -293,3 +293,72 @@ def test_only_the_sink_writes_the_deadman_receiver(hb_sink):
     url, inbox, _ = hb_sink
     assert _request(f"{url}/deadman", "POST", b"{}")[0] == 404
     assert inbox.list() == []
+
+
+# --- the inbox as cards for browsers (D-006 step 3) ---------------------------------------
+
+
+def _get(url: str, accept: str | None = None) -> tuple[int, dict[str, str], bytes]:
+    req = urllib.request.Request(url)
+    if accept is not None:
+        req.add_header("Accept", accept)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
+BROWSER = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+
+@pytest.mark.parametrize("path", ["/", "/notifications"])
+def test_browsers_get_alert_cards(sink, path):
+    url, _ = sink
+    _request(f"{url}/page", "POST", json.dumps(PAYLOAD).encode())
+    code, headers, body = _get(f"{url}{path}", BROWSER)
+    page = body.decode()
+    assert code == 200 and headers["Content-Type"] == "text/html; charset=utf-8"
+    assert headers["Vary"] == "Accept"
+    assert "script-src" not in headers["Content-Security-Policy"]
+    assert "default-src 'none'" in headers["Content-Security-Policy"]
+    assert "<title>Alert inbox · Pulsewatch</title>" in page
+    assert 'class="alert alert--down"' in page and "api is down from every region" in page
+    assert "Waiting for the first heartbeat" in page
+
+
+def test_scripts_keep_getting_json(sink):
+    url, _ = sink
+    _request(f"{url}/page", "POST", json.dumps(PAYLOAD).encode())
+    for accept in (None, "*/*", "application/json"):
+        code, headers, body = _get(f"{url}/notifications", accept)
+        assert code == 200 and headers["Content-Type"] == "application/json"
+        assert json.loads(body)[0]["receiver"] == "page"
+    # A browser can still ask for the raw JSON; "/" has no JSON form.
+    code, headers, body = _get(f"{url}/notifications?receiver=page&format=json", BROWSER)
+    assert headers["Content-Type"] == "application/json" and len(json.loads(body)) == 1
+    assert _get(f"{url}/", "*/*")[0] == 404
+
+
+def test_browser_filter_by_receiver(sink):
+    url, _ = sink
+    _request(f"{url}/page", "POST", json.dumps(PAYLOAD).encode())
+    _, _, body = _get(f"{url}/?receiver=warn", BROWSER)
+    assert "No notifications for receiver “warn” yet" in body.decode()
+
+
+@pytest.mark.parametrize(
+    ("path", "content_type", "needle"),
+    [("/favicon.svg", "image/svg+xml", b"<svg"), ("/inbox.css", "text/css", b".alert--down")],
+)
+def test_page_assets(sink, path, content_type, needle):
+    url, _ = sink
+    code, headers, body = _get(f"{url}{path}")
+    assert code == 200 and headers["Content-Type"].startswith(content_type) and needle in body
+
+
+@pytest.mark.parametrize("receiver", ["favicon.svg", "inbox.css"])
+def test_assets_are_not_receivers(sink, receiver):
+    url, inbox = sink
+    assert _request(f"{url}/{receiver}", "POST", b"{}")[0] == 404
+    assert inbox.list() == []

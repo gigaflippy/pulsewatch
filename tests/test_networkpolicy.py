@@ -161,11 +161,15 @@ def _pod(c: Cluster, name: str, namespace: str = "pulsewatch") -> Pod:
 # Every connection that may exist between Pulsewatch pods: (client, server, port).
 ALLOWED_FLOWS = {
     ("grafana", "prometheus", 9090),
+    ("dashboard", "prometheus", 9090),
+    # The alert inbox (D-006 step 3): held-back alerts and delivered notifications.
+    ("dashboard", "alertmanager", 9093),
+    ("dashboard", "alert-sink", 9095),
     ("prometheus", "pulsewatch", 8000),
     ("prometheus", "alertmanager", 9093),
     ("alertmanager", "alert-sink", 9095),
 }
-DNS_CLIENTS = {"pulsewatch", "prometheus", "alertmanager", "grafana"}
+DNS_CLIENTS = {"pulsewatch", "prometheus", "alertmanager", "grafana", "dashboard"}
 INTERNET = {"pulsewatch": [80, 443, 8443], "alertmanager": [443]}
 
 
@@ -198,6 +202,7 @@ def test_connection_matrix(overlay):
         "alertmanager",
         "alert-sink",
         "grafana",
+        "dashboard",
     }
     for src in app_pods:
         for dst in app_pods:
@@ -298,6 +303,9 @@ class FakeKubectl:
         if not host.startswith("10.96."):  # the internet: only the agent gets out
             return "open" if client == "deploy/pulsewatch" else "timeout"
         if self.control and port == 9090 and client == "deploy/pulsewatch":
+            return "open"
+        # dashboard -> Prometheus, Alertmanager and the alert sink
+        if port in (9090, 9093, 9095) and client == "deploy/dashboard":
             return "open"
         return "timeout"
 
