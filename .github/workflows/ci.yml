@@ -331,13 +331,18 @@ jobs:
           for i in $(seq 1 20); do inbox && break; sleep 3; done
           inbox || { echo "::error title=alert inbox::$(curl -s localhost:8090/api/alerts | head -c 3000)"; exit 1; }
           # A browser gets the same cards from the sink itself; scripts still get JSON.
-          curl -fs -H 'Accept: text/html' localhost:9095/ > inbox.html
-          grep -q '<title>Alert inbox · Pulsewatch</title>' inbox.html
-          grep -q 'class="alert alert--down" aria-label="Page: TargetDown. ci"' inbox.html
-          grep -q 'Alerting path OK' inbox.html
-          curl -fsI -H 'Accept: text/html' localhost:9095/notifications | grep -qi '^content-type: text/html'
-          curl -fsI localhost:9095/notifications | grep -qi '^content-type: application/json'
-          curl -fs localhost:9095/inbox.css | grep -q 'alert--down'
+          need() { grep -q -- "$2" "$1" || { echo "::error title=sink page::$1 lacks: $2"; exit 1; }; }
+          curl -fs -D html.h -H 'Accept: text/html' localhost:9095/ > inbox.html
+          need inbox.html '<title>Alert inbox · Pulsewatch</title>'
+          need inbox.html 'class="alert alert--down" aria-label="Page: TargetDown. ci"'
+          need inbox.html 'Alerting path OK'
+          need html.h 'Content-Security-Policy: default-src'
+          curl -fs -o /dev/null -D page.h -H 'Accept: text/html' localhost:9095/notifications
+          need page.h 'Content-Type: text/html'
+          curl -fs -o /dev/null -D json.h localhost:9095/notifications
+          need json.h 'Content-Type: application/json'
+          curl -fs localhost:9095/inbox.css > inbox.css
+          need inbox.css 'alert--down'
       - name: A real outage pages end to end (probe -> rule -> Alertmanager -> sink)
         run: |
           # TargetDown needs 2m of down probes, then page group_wait (10s).
