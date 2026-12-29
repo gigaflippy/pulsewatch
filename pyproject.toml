@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi>=0.168.3",
+    "fastapi>=0.168.5",
     "uvicorn[standard]>=0.58.0",
     "httpx>=0.29.0",
     "pydantic>=2.14.4",
@@ -27,7 +27,7 @@ dev = [
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.0",
     "ruff>=0.17.8",
-    "types-pyyaml>=6.0.12.20261217",
+    "types-pyyaml>=6.0.12.20261226",
 ]
 
 [project.scripts]
